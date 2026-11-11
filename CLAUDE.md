@@ -1,0 +1,156 @@
+# Orbit — personal task & deadline tracker
+
+Single-user productivity web app (PWA) for one BITS Pilani student: tasks, deadlines and events, Google Calendar sync, once-a-day reminders, Gmail date extraction into a review inbox, and a remote MCP server so Claude can drive it.
+
+**New session? Read this file, then `PROGRESS.md`, then continue with the next phase listed there.**
+The full product brief is `claude-code-prompt-tracker.md` (the source of truth for requirements). Details live in:
+
+- `docs/SCHEMA.md` — database schema
+- `docs/API.md` — HTTP routes, server actions, MCP tools
+- `docs/REMINDERS.md` — the reminder schedule rule with worked examples
+
+## Working rules (from the brief — non-negotiable)
+
+1. Work in phases. **Never start the next phase without the user's go-ahead.**
+2. End of every phase: lint + typecheck + tests green → `git commit` → update `PROGRESS.md` → short summary + list of manual steps for the user → stop.
+3. Keep this file current. Another model must be able to continue from `CLAUDE.md` + `PROGRESS.md` alone.
+4. Split a phase (4a/4b) if it won't fit one session, and say so.
+5. No over-engineering, free tiers only, boring libraries. **Check current docs** for Google APIs, MCP, Next.js, Better Auth, web push — these moved a lot in 2026 (see "Version notes").
+6. Never commit secrets. `.env.local` + fully documented `.env.example`.
+7. If a requirement is impossible or a bad idea, say so and propose the closest alternative. Never silently skip.
+
+## Stack (versions checked on npm 2026-11-11 — re-check before installing)
+
+| Concern | Choice | Notes |
+|---|---|---|
+| Framework | Next.js 16 (App Router) + TypeScript strict | `proxy.ts` replaces `middleware.ts` in v16 |
+| UI | Tailwind CSS 4, shadcn/ui, `motion` (Framer Motion), lucide-react | Geist Sans/Mono via `next/font` |
+| DB | Supabase Postgres (free) + Drizzle ORM + drizzle-kit migrations | Server-side connection only, via the Supabase pooler |
+| Auth | **Better Auth** (Google provider + allowlist, passkey plugin, session list/revoke) | Deviation from the brief's Auth.js — see Decisions |
+| Validation | Zod 4 everywhere (forms, actions, routes, MCP tool inputs) | |
+| Dates | `chrono-node` for NL parsing, `date-fns` + `@date-fns/tz` | Store UTC, display/parse in `Asia/Kolkata` |
+| Google | `googleapis` (Calendar, Gmail) | Separate OAuth connect flow from sign-in |
+| Push | `web-push` (VAPID) + service worker via Serwist | |
+| MCP | `mcp-handler` 2.x + `@modelcontextprotocol/server` v2 | Stateless Streamable HTTP at `/api/mcp` |
+| LLM (optional) | `@anthropic-ai/sdk`, Haiku-class model, structured output | Behind `GMAIL_LLM_EXTRACTOR=1`, daily cap |
+| Email | Gmail API `gmail.send` (digest + optional reminder email) | No Resend unless Gmail send is blocked |
+| Tests | Vitest (unit), Playwright (a few smoke tests) | |
+| Hosting | Vercel Hobby | |
+| Package manager | npm | pnpm isn't installed; not worth adding |
+
+## Architecture
+
+```
+Browser / PWA ──► Server Components + Server Actions ─┐
+Claude (MCP)  ──► /api/mcp (OAuth or bearer token) ───┼─► src/server/services/*  ──► Drizzle ──► Postgres
+Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────┘        │
+                                                               ├─► Google Calendar sync
+                                                               ├─► reminder schedule (pure fn)
+                                                               └─► push / Telegram / email
+```
+
+**The one rule that matters:** every mutation — UI, MCP, Gmail approval, cron — goes through `src/server/services/`. Services own validation (Zod), DB writes, calendar sync and reminder recomputation. Route handlers, server actions and MCP tools are thin adapters and never touch Drizzle directly. This is what guarantees "added through Claude ⇒ calendar event + reminders happen automatically".
+
+### Key decisions
+
+- **Better Auth instead of Auth.js.** Auth.js v5 is still beta (`5.0.0-beta.32`) and in maintenance mode under the Better Auth team; stable `next-auth` is v4. Better Auth is stable, and gives three brief requirements nearly for free: passkeys, a signed-in-devices list with revoke (DB sessions), and an `mcp()` plugin that makes the app an OAuth 2.1 authorization server for the MCP connector. *Verify the plugin APIs against better-auth.com docs at the start of Phases 1 and 6 — the MCP/OAuth-provider plugin was being reorganised across 1.7/1.8.*
+- **Allowlist enforced three times:** (a) in Better Auth's user-creation/sign-in hook (reject non-`ALLOWED_EMAILS`), (b) `proxy.ts` as a cheap optimistic redirect only, (c) `requireUser()` called at the top of every server action, route handler and MCP tool — it re-checks the session **and** the allowlist. Never rely on `proxy.ts` alone (there was a proxy-bypass advisory in Next <16.2.6).
+- **Sessions:** DB-backed, 90-day expiry with sliding refresh. Settings shows them (user agent, last seen) with a revoke button.
+- **RLS:** all app access is server-side through a direct Postgres connection, so RLS is defence-in-depth: enable RLS on every table with **no policies**, which makes the Supabase anon/PostgREST API return nothing. The Supabase JS client and anon key are not used at all.
+- **Google sign-in ≠ Google integrations.** Sign-in asks only for `openid email profile`. Calendar and Gmail are connected later from Settings through a separate OAuth flow (`access_type=offline`, `prompt=consent`, incremental scopes), possibly with a *different* Google account (college Workspace may block third-party Gmail access — resolved in Phase 4's `docs/GOOGLE_SETUP.md`). Refresh tokens are stored AES-256-GCM encrypted with `ENCRYPTION_KEY`. `invalid_grant` ⇒ mark integration `needs_reconnect`, show a banner, push a notification.
+- **Scheduling — two layers.** Vercel Hobby cron runs each job at most once a day and only to the hour (fires anywhere within ~59 min). So:
+  - *Primary:* Supabase `pg_cron` + `pg_net` POSTs to `/api/cron/tick` every 15 min with `CRON_SECRET`. The tick handler decides what is due: the daily reminder run (when local time ≥ the configured reminder time and today's run isn't logged), the Gmail scan (every N hours), calendar pull-sync, recurrence materialisation.
+  - *Backup:* one Vercel daily cron hitting the same endpoint, so a paused/misconfigured `pg_cron` still produces the day's reminders (late, never twice).
+  - Everything is idempotent: `reminder_runs` (one row per local date) + `reminder_log` (unique per item/date/channel). The run also catches up missed days by sending *today's* state only — never a backlog of old notifications.
+  - The daily DB traffic also keeps the free Supabase project from pausing (it pauses after ~1 week of inactivity).
+- **Reminders:** one pure function `computeReminderDates()` in `src/lib/reminders/schedule.ts`, constants overridable from Settings. Dates are computed on the fly from `(created_at, due_at, config)` — not stored — so changing a deadline needs no recompute step. Rule and worked examples: `docs/REMINDERS.md`. **Phase 5 must show the user the schedule for 3/8/20/45/90 days and get approval before wiring.**
+- **Horizon** is computed (`today` / `week` / `month` / `long`) from the due date in IST at read time; `items.horizon_pin` overrides it. Nothing to migrate as time passes.
+- **Recurrence:** an item with an RRULE is a *series template*; concrete occurrences are materialised as normal items for a rolling 8-week window (on create and by the daily tick). Each occurrence has its own status, reminders and calendar event. Simple and good enough; revisit in Phase 2 if it gets awkward.
+- **Deletes are soft** (`deleted_at`) to support toast-undo; the daily tick hard-deletes rows older than 30 days.
+- **MCP auth:** claude.ai/desktop/mobile custom connectors support OAuth (DCR or CIMD, PKCE S256, callback `https://claude.ai/api/mcp/auth_callback`) or authless; static bearer headers are a limited beta for org Owners, so not usable. Plan: OAuth via Better Auth's MCP plugin (consent screen gated by the same allowlist) + for Claude Code a rotatable bearer token (`Authorization: Bearer`, stored hashed in `api_tokens`). Never tokens in URLs. Unauthenticated requests get `401` with `WWW-Authenticate: Bearer resource_metadata=…`. Claude Code's loopback redirect (`http://localhost:<any port>/callback`) must match port-agnostically if OAuth is used there too.
+- **Gmail candidates never enter the tracker directly.** Extractors implement one interface (`extract(email) → Candidate[]`); heuristic is default, LLM is opt-in. Everything lands in `candidates` with status `pending`.
+- **Timezone:** DB stores `timestamptz` (UTC). All "what day is it" logic uses `Asia/Kolkata` via helpers in `src/lib/time.ts`. Never call `new Date()` for day-boundary logic outside that module; services accept a `now` parameter so tests are deterministic.
+
+## Folder structure (target)
+
+```
+src/
+  app/
+    (auth)/sign-in/                 public
+    (app)/                          everything else, behind requireUser()
+      today/  list/  board/  calendar/  inbox/  settings/
+      layout.tsx                    sidebar (desktop) / bottom nav + FAB (mobile), command palette
+    api/
+      auth/[...all]/route.ts        Better Auth
+      mcp/route.ts                  MCP server
+      cron/tick/route.ts            scheduler entry
+      google/{connect,callback}/    integrations OAuth
+      push/{subscribe,action}/      web push
+      telegram/webhook/
+    manifest.ts  sw.ts              PWA
+  components/
+    ui/                             shadcn primitives (don't hand-edit much)
+    items/  views/  quick-add/  settings/  inbox/
+  server/
+    db/{schema.ts,index.ts}  drizzle/   migrations
+    services/                       items, areas, tags, reminders, calendar, gmail, candidates, settings, devices
+    actions/                        server actions = thin wrappers over services
+    auth.ts                         Better Auth config, requireUser()
+    mcp/tools.ts                    tool definitions → services
+    integrations/{google,telegram,push,email,anthropic}.ts
+  lib/
+    time.ts  horizon.ts  quick-add/parse.ts  reminders/schedule.ts  crypto.ts  env.ts  validation/
+  proxy.ts
+tests/        unit (Vitest) mirrors src/lib and src/server/services
+e2e/          Playwright smoke tests
+docs/
+```
+
+## Conventions
+
+- TypeScript strict, no `any`. Zod schemas in `src/lib/validation/` are the single source for input types (`z.infer`).
+- Server Components by default; `"use client"` only where there is interactivity. Mutations via server actions; route handlers only for external callers (cron, webhooks, OAuth callbacks, MCP, service worker).
+- Services: plain async functions `fn(input, ctx)` where `ctx = { now: Date, source: 'manual' | 'claude' | 'gmail' }`. They throw typed errors (`NotFoundError`, `ValidationError`); adapters translate.
+- Calendar sync failures must not fail the item write: write the item, mark `gcal_sync_status = 'error'`, retry in the tick.
+- DB: snake_case columns, `uuid` PKs (`gen_random_uuid()`), `created_at`/`updated_at` on every table. Schema changes only through drizzle-kit generated migrations, committed.
+- Env access only through `src/lib/env.ts` (Zod-validated; server vars never imported into client code).
+- Styling: design tokens as CSS variables (dark first, light second), area colours as tokens. Respect `prefers-reduced-motion`. Tabular numerals for times/countdowns.
+- Tests are required for pure logic: reminder schedule, horizon, quick-add parser, extractor heuristics, duplicate detection.
+- Commits: one per phase minimum, imperative subject prefixed with the phase (`phase 2: item CRUD + list view`).
+
+## Commands (available from Phase 1)
+
+```
+npm run dev          # http://localhost:3000
+npm run lint
+npm run typecheck    # tsc --noEmit
+npm test             # vitest run
+npm run e2e          # playwright
+npm run db:generate  # drizzle-kit generate
+npm run db:migrate   # drizzle-kit migrate
+npm run db:seed      # seed default areas + settings row
+```
+
+## Environment variables (final list; `.env.example` created in Phase 1)
+
+| Var | Phase | Purpose |
+|---|---|---|
+| `DATABASE_URL` | 1 | Supabase pooled Postgres URL |
+| `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | 1 | Session signing, base URL |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 1 | Sign-in (and integrations from Phase 4) |
+| `ALLOWED_EMAILS` | 1 | Comma-separated allowlist |
+| `ENCRYPTION_KEY` | 4 | 32-byte base64 key for refresh tokens |
+| `CRON_SECRET` | 5 | Shared secret for `/api/cron/*` |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | 5 | Web push |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` | 5 | Optional Telegram channel |
+| `ANTHROPIC_API_KEY`, `GMAIL_LLM_EXTRACTOR`, `GMAIL_LLM_DAILY_CAP` | 7 | Optional LLM extractor |
+
+## Version notes / gotchas (verified 2026-11-11)
+
+- Next.js `16.4.x`: `middleware.ts` → `proxy.ts` (root or `src/`), Node runtime. Stay ≥ 16.2.6.
+- `better-auth` `1.7.x` stable. Passkey may live in `@better-auth/passkey`; MCP in `better-auth/plugins` (`mcp()`) or `@better-auth/oauth-provider` — check docs for the installed version; don't register both.
+- MCP: `@modelcontextprotocol/sdk` 1.x is the old monolith. Use `mcp-handler` ≥ 2 with `@modelcontextprotocol/server` v2 (2026-07-28 spec, stateless; create the server inside the request handler). Requires Zod ≥ 4.2.
+- Claude connector auth reference: https://claude.com/docs/connectors/building/authentication
+- Vercel Hobby cron: daily at most, hour precision, up to 100 jobs.
+- Local machine: Windows 11, Node 26, npm 11, PowerShell 5.1 (no `&&`). Git for Windows is at `C:\Program Files\Git\cmd\git.exe` (use the full path if `git` isn't on PATH in the session).
+- The project folder currently sits inside OneDrive. `node_modules`/`.next` inside a synced folder cause file-lock errors and endless syncing — move the project (e.g. `C:\dev\orbit`) before Phase 1.
