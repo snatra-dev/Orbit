@@ -8,6 +8,7 @@ The full product brief is `claude-code-prompt-tracker.md` (the source of truth f
 - `docs/SCHEMA.md` — database schema
 - `docs/API.md` — HTTP routes, server actions, MCP tools
 - `docs/REMINDERS.md` — the reminder schedule rule with worked examples
+- `docs/SETUP.md` — click-by-click account/key setup for the user (grows each phase)
 
 ## Working rules (from the brief — non-negotiable)
 
@@ -19,7 +20,7 @@ The full product brief is `claude-code-prompt-tracker.md` (the source of truth f
 6. Never commit secrets. `.env.local` + fully documented `.env.example`.
 7. If a requirement is impossible or a bad idea, say so and propose the closest alternative. Never silently skip.
 
-## Stack (versions checked on npm 2026-11-11 — re-check before installing)
+## Stack (installed 2026-11-12: next 16.4.6, react 19.3, better-auth 1.7.21, drizzle-orm 0.45, tailwind 4.3, zod 4.6, vitest 5.1)
 
 | Concern | Choice | Notes |
 |---|---|---|
@@ -53,6 +54,11 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
 
 ### Key decisions
 
+- **Cache Components is off** (`next.config.ts`). `create-next-app` 16.4 turns on `cacheComponents` + `partialPrefetching`; every Orbit page is per-user and dynamic, so that model only adds Suspense/`use cache` ceremony. Pages are plain dynamic Server Components. Don't re-enable without a reason.
+- **Lazy singletons, not import-time side effects:** `env()`, `db()` and `auth()` are functions that build on first call. Lint, typecheck, tests and `next build` therefore work without `.env.local`. `getUser()` reads `headers()` *before* touching `auth()` so the build marks private routes dynamic instead of trying to prerender them.
+- **Auth helpers** (`src/server/auth.ts`): `getUser()` → user or null (request-cached); `requireUser()` throws `UnauthorizedError` (actions, route handlers, MCP tools); `requireUserOrRedirect()` for pages/layouts, redirecting to `/sign-in?error=signed_out`. `proxy.ts` lets `/sign-in?error=…` through even with a cookie, which is what prevents a redirect loop on a stale cookie.
+- **Passkeys are deferred** to the Settings work (with the devices list). Adding the plugin later is one small migration.
+
 - **Better Auth instead of Auth.js.** Auth.js v5 is still beta (`5.0.0-beta.32`) and in maintenance mode under the Better Auth team; stable `next-auth` is v4. Better Auth is stable, and gives three brief requirements nearly for free: passkeys, a signed-in-devices list with revoke (DB sessions), and an `mcp()` plugin that makes the app an OAuth 2.1 authorization server for the MCP connector. *Verify the plugin APIs against better-auth.com docs at the start of Phases 1 and 6 — the MCP/OAuth-provider plugin was being reorganised across 1.7/1.8.*
 - **Allowlist enforced three times:** (a) in Better Auth's user-creation/sign-in hook (reject non-`ALLOWED_EMAILS`), (b) `proxy.ts` as a cheap optimistic redirect only, (c) `requireUser()` called at the top of every server action, route handler and MCP tool — it re-checks the session **and** the allowlist. Never rely on `proxy.ts` alone (there was a proxy-bypass advisory in Next <16.2.6).
 - **Sessions:** DB-backed, 90-day expiry with sliding refresh. Settings shows them (user agent, last seen) with a revoke button.
@@ -71,7 +77,7 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
 - **Gmail candidates never enter the tracker directly.** Extractors implement one interface (`extract(email) → Candidate[]`); heuristic is default, LLM is opt-in. Everything lands in `candidates` with status `pending`.
 - **Timezone:** DB stores `timestamptz` (UTC). All "what day is it" logic uses `Asia/Kolkata` via helpers in `src/lib/time.ts`. Never call `new Date()` for day-boundary logic outside that module; services accept a `now` parameter so tests are deterministic.
 
-## Folder structure (target)
+## Folder structure (target — Phase 1 has created auth, db, areas service, shell and placeholder pages)
 
 ```
 src/
@@ -108,28 +114,36 @@ docs/
 
 ## Conventions
 
+- The app name comes from `APP_NAME` in `src/lib/config.ts` — never hard-code "Orbit" in UI text.
+- Area colours are token names (`blue`, `violet`, … → `--area-*` in `globals.css`); area icons are lucide names listed in `src/components/area-icon.tsx`. Add new choices in both places.
+- shadcn style is `radix-nova`; generated components import `cn` from the `cn` package. Theme switching uses `next-themes` (class on `<html>`, stored per device).
 - TypeScript strict, no `any`. Zod schemas in `src/lib/validation/` are the single source for input types (`z.infer`).
 - Server Components by default; `"use client"` only where there is interactivity. Mutations via server actions; route handlers only for external callers (cron, webhooks, OAuth callbacks, MCP, service worker).
 - Services: plain async functions `fn(input, ctx)` where `ctx = { now: Date, source: 'manual' | 'claude' | 'gmail' }`. They throw typed errors (`NotFoundError`, `ValidationError`); adapters translate.
 - Calendar sync failures must not fail the item write: write the item, mark `gcal_sync_status = 'error'`, retry in the tick.
 - DB: snake_case columns, `uuid` PKs (`gen_random_uuid()`), `created_at`/`updated_at` on every table. Schema changes only through drizzle-kit generated migrations, committed.
-- Env access only through `src/lib/env.ts` (Zod-validated; server vars never imported into client code).
+- Env access only through `env()` in `src/lib/env.ts` (Zod-validated, `server-only`). The single exception is `drizzle.config.ts`, which runs outside Next.
 - Styling: design tokens as CSS variables (dark first, light second), area colours as tokens. Respect `prefers-reduced-motion`. Tabular numerals for times/countdowns.
 - Tests are required for pure logic: reminder schedule, horizon, quick-add parser, extractor heuristics, duplicate detection.
 - Commits: one per phase minimum, imperative subject prefixed with the phase (`phase 2: item CRUD + list view`).
 
-## Commands (available from Phase 1)
+## Commands
 
 ```
 npm run dev          # http://localhost:3000
+npm run build        # works without .env.local
 npm run lint
-npm run typecheck    # tsc --noEmit
+npm run typecheck    # next typegen && tsc --noEmit (typegen creates the global PageProps/LayoutProps types)
 npm test             # vitest run
 npm run e2e          # playwright
 npm run db:generate  # drizzle-kit generate
 npm run db:migrate   # drizzle-kit migrate
-npm run db:seed      # seed default areas + settings row
+npm run db:seed      # seed default areas + settings row (idempotent)
 ```
+
+Regenerating the Better Auth tables (only when auth plugins change): the CLI can't load `src/server/auth.ts` (it imports `server-only`), so write a throwaway config in the repo root that repeats the plugin list with dummy secrets and `drizzleAdapter({} as never, { provider: "pg" })`, then run `npx auth@<installed version> generate --config <file> --output src/server/db/auth-schema.ts -y`, delete the throwaway file, re-add `.enableRLS()` to every table (a unit test fails if one is missing) and run `npm run db:generate`.
+
+Standalone scripts that import server code (like the seed) run with `tsx --conditions=react-server` so `server-only` resolves to its no-op build. Vitest aliases `server-only` to `tests/server-only.ts` for the same reason.
 
 ## Environment variables (final list; `.env.example` created in Phase 1)
 
@@ -147,7 +161,11 @@ npm run db:seed      # seed default areas + settings row
 
 ## Version notes / gotchas (verified 2026-11-11)
 
-- Next.js `16.4.x`: `middleware.ts` → `proxy.ts` (root or `src/`), Node runtime. Stay ≥ 16.2.6.
+- Next.js `16.4.x`: `middleware.ts` → `proxy.ts` (root or `src/`), Node runtime. Stay ≥ 16.2.6. Its docs ship in `node_modules/next/dist/docs/` — read the relevant guide before using an unfamiliar API (see `AGENTS.md`, which `next dev` maintains).
+- Tailwind 4 is wired through the `@tailwindcss/turbopack` loader in `next.config.ts` (no PostCSS config). Tokens live in `src/app/globals.css` (`@theme inline` + `:root` / `.dark`).
+- npm 11 blocks dependency install scripts by default (warnings about `esbuild` postinstall are harmless here). `@types/node` must be ≥ 22 for Vitest 5.
+- Zod 4: use top-level `z.url()` / `z.email()`.
+- Bash heredocs with many files have failed on this machine with quoting errors — write files with the Write tool instead.
 - `better-auth` `1.7.x` stable. Passkey may live in `@better-auth/passkey`; MCP in `better-auth/plugins` (`mcp()`) or `@better-auth/oauth-provider` — check docs for the installed version; don't register both.
 - MCP: `@modelcontextprotocol/sdk` 1.x is the old monolith. Use `mcp-handler` ≥ 2 with `@modelcontextprotocol/server` v2 (2026-07-28 spec, stateless; create the server inside the request handler). Requires Zod ≥ 4.2.
 - Claude connector auth reference: https://claude.com/docs/connectors/building/authentication

@@ -1,14 +1,14 @@
 # Orbit — progress
 
-**Current state:** Phase 0 (Plan) is written and waiting for the user's answers and go-ahead.
-**Next phase:** 1 — Foundation. Do not start it until the user says so.
+**Current state:** Phase 1 (Foundation) is coded and committed. It has **not** been run against a real database or real Google sign-in yet — that needs the user's manual steps in `docs/SETUP.md`.
+**Next phase:** 2 — Core tracker. Do not start it until the user says so. At the start of Phase 2, first ask whether sign-in worked and fix anything that didn't.
 
-Last updated: 2026-11-11
+Last updated: 2026-11-12
 
 ## Phase checklist
 
 - [x] **0. Plan** — `CLAUDE.md`, `docs/SCHEMA.md`, `docs/API.md`, `docs/REMINDERS.md`, this file. No app code.
-- [ ] **1. Foundation** — scaffold Next.js 16 + Tailwind 4 + shadcn, Drizzle + first migration (auth tables, `areas`, `settings`), Better Auth with Google + allowlist, `requireUser()`, `proxy.ts`, app shell with design tokens (dark/light, fonts), seed areas, `.env.example`, Vitest set up.
+- [x] **1. Foundation** — scaffold Next.js 16 + Tailwind 4 + shadcn, Drizzle + first migration (auth tables, `areas`, `settings`), Better Auth with Google + allowlist, `requireUser()`, `proxy.ts`, app shell with design tokens (dark/light, fonts), seed areas, `.env.example`, Vitest set up.
 - [ ] **2. Core tracker** — `items`/`subtasks`/`tags`, service layer, horizon calc, List / Today / Board views, quick add (chrono-node), command palette, toasts with undo.
 - [ ] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell.
 - [ ] **4. Google Calendar** — write `docs/GOOGLE_SETUP.md` first and walk the user through it; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, optional pull-sync, reconnect banner.
@@ -16,6 +16,26 @@ Last updated: 2026-11-11
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 1 — what exists now
+
+- Next.js 16.4 app (App Router, TS strict, Tailwind 4, shadcn `radix-nova`), `npm run build` passes.
+- `src/lib/env.ts` (Zod-validated env, lazy), `.env.example`, `src/lib/allowlist.ts`, `src/lib/config.ts` (`APP_NAME`), `src/lib/time.ts`.
+- Drizzle schema: Better Auth tables (`user`, `session`, `account`, `verification`) + `areas` + `settings`, RLS enabled on all six; migration `src/server/db/drizzle/0000_init.sql`; idempotent seed (8 areas + settings row).
+- Better Auth: Google sign-in (identity scopes only), 90-day sliding sessions, allowlist enforced in the user-creation hook, in `getUser()/requireUser()` on every request, and optimistically in `src/proxy.ts`.
+- UI: sign-in page, app shell (desktop sidebar with areas + user menu, phone bottom nav), Today/List/Board/Calendar/Inbox placeholder pages, Settings (theme toggle, areas list, account + sign out). Design tokens for dark/light, violet-indigo accent, area colours.
+- Tests: 18 Vitest tests (allowlist, env parsing, RLS on every table, seed data).
+
+Verified: lint, typecheck, tests, production build; sign-in page and shell checked visually in dark, light and phone widths (shell via a temporary mock route, since no database exists yet).
+**Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
+
+Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 1 (details in `CLAUDE.md`)
+
+- Next's Cache Components mode is switched off — every page is per-user and dynamic.
+- `env()`, `db()`, `auth()` are lazy so tooling and builds work without secrets.
+- Passkeys deferred to the Settings/devices work.
 
 ## Decisions made in Phase 0 (details in `CLAUDE.md`)
 
@@ -30,7 +50,8 @@ Last updated: 2026-11-11
 
 1. ~~Git not installed~~ — resolved 2026-11-11: Git for Windows 2.56 installed via winget (`C:\Program Files\Git`), repo initialised on `main`, Phase 0 committed. No remote yet (GitHub comes in Phase 8).
 2. ~~Project inside OneDrive~~ — resolved 2026-11-11: copied to `C:\dev\orbit` (with Git history). Work only there; the old `OneDrive\Desktop\To-do list and event tracker claude code project` folder is a stale copy the user can delete.
-3. Nothing has been verified by running code yet; library choices were checked against npm and docs on 2026-11-11 only.
+3. Sign-in and the database have not been exercised end to end (see "Not verified" above).
+4. `npm audit` reported 7 moderate advisories in lint tooling (`minimatch` under `typescript-eslint`); `npm audit fix` was run. Dev-only, not shipped.
 
 ## Open questions for the user (answers change Phase 1–4 details)
 
@@ -42,19 +63,20 @@ Answered 2026-11-11:
 - The user is new to Git, GitHub, Supabase and Google Cloud: give click-by-click steps and explain what each service is for. Never ask them to paste secrets into chat — tell them which file to put them in.
 
 Still open:
-1. Exactly which addresses go in `ALLOWED_EMAILS`. Proposal: both the college account and the personal Gmail (so access survives graduation). Confirm at the start of Phase 1.
+1. None blocking. `ALLOWED_EMAILS` is set by the user in `.env.local` (recommended: college account + personal Gmail, so access survives graduation).
 
 ## Manual steps for the user
 
-Before Phase 1:
-- [x] Install Git for Windows.
-- [x] Move the project folder out of OneDrive (now `C:\dev\orbit`).
-- [ ] Open a new Claude Code session in `C:\dev\orbit`; delete the old Desktop folder once it works.
-- [ ] Create a free Supabase project (region: Mumbai `ap-south-1`); keep the database password. Copy the **pooled** connection string (Connect → Transaction pooler).
-- [ ] Google Cloud: create a project and an OAuth client (Web application) with redirect URI `http://localhost:3000/api/auth/callback/google`. Only sign-in scopes are needed for now. Claude will give click-by-click steps at the start of Phase 1; the full Calendar/Gmail setup comes in Phase 4.
+Now (to try Phase 1) — full click-by-click instructions are in `docs/SETUP.md`:
+- [ ] Copy `.env.example` to `.env.local`.
+- [ ] Create the Supabase project (Mumbai), put the Transaction pooler URI in `DATABASE_URL`.
+- [ ] Create the Google Cloud project + OAuth client with the personal Gmail; add test users; fill `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+- [ ] Generate `BETTER_AUTH_SECRET`; set `ALLOWED_EMAILS`.
+- [ ] `npm run db:migrate`, `npm run db:seed`, `npm run dev`, sign in at http://localhost:3000.
+- [ ] Delete the old OneDrive Desktop copy of the project.
 
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 
-## Env vars needed so far
+## Env vars
 
-None yet. Phase 1 will need `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`.
+In use: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS` (documented in `.env.example`).

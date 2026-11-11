@@ -14,3 +14,7 @@ test-results/
 next-env.d.ts
 .DS_Store
 Thumbs.db
+
+/build
+*.pem
+npm-debug.log*

@@ -1,0 +1,45 @@
+import "server-only";
+import { z } from "zod";
+import { parseAllowedEmails } from "./allowlist";
+
+/**
+ * The only place process.env is read. Server-only: never import from client code.
+ * Validated lazily (first use) so lint/typecheck/tests don't need a .env.local.
+ */
+export const envSchema = z.object({
+  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+  BETTER_AUTH_SECRET: z.string().min(32, "must be at least 32 characters"),
+  BETTER_AUTH_URL: z.url(),
+  GOOGLE_CLIENT_ID: z.string().min(1),
+  GOOGLE_CLIENT_SECRET: z.string().min(1),
+  ALLOWED_EMAILS: z
+    .string()
+    .transform((raw) => parseAllowedEmails(raw))
+    .refine((list) => list.length > 0, "list at least one email")
+    .refine(
+      (list) => list.every((e) => z.email().safeParse(e).success),
+      "contains something that is not an email address",
+    ),
+});
+
+export type Env = z.infer<typeof envSchema>;
+
+export function parseEnv(raw: Record<string, string | undefined>): Env {
+  const result = envSchema.safeParse(raw);
+  if (!result.success) {
+    const lines = result.error.issues.map(
+      (i) => `  ${i.path.join(".") || "(env)"}: ${i.message}`,
+    );
+    throw new Error(
+      `Invalid environment variables (check .env.local against .env.example):\n${lines.join("\n")}`,
+    );
+  }
+  return result.data;
+}
+
+let cached: Env | undefined;
+
+export function env(): Env {
+  cached ??= parseEnv(process.env);
+  return cached;
+}
