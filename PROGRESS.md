@@ -29,23 +29,27 @@ Last updated: 2026-11-11
 ## Known issues / blockers
 
 1. ~~Git not installed~~ — resolved 2026-11-11: Git for Windows 2.56 installed via winget (`C:\Program Files\Git`), repo initialised on `main`, Phase 0 committed. No remote yet (GitHub comes in Phase 8).
-2. **The project is inside OneDrive** (`OneDrive\Desktop\…`). Move it to a non-synced path such as `C:\dev\orbit` before Phase 1 — `node_modules` and `.next` in a synced folder cause file locks and constant syncing.
+2. ~~Project inside OneDrive~~ — resolved 2026-11-11: copied to `C:\dev\orbit` (with Git history). Work only there; the old `OneDrive\Desktop\To-do list and event tracker claude code project` folder is a stale copy the user can delete.
 3. Nothing has been verified by running code yet; library choices were checked against npm and docs on 2026-11-11 only.
 
 ## Open questions for the user (answers change Phase 1–4 details)
 
-1. Keep the name **Orbit**?
-2. Which email(s) go in `ALLOWED_EMAILS` — the college account only, or also a personal Gmail as a backup login?
-3. Do you have a personal Gmail to fall back on if the college Workspace blocks Calendar/Gmail API access? (Decided properly in Phase 4.)
-4. Phone is Android + Chrome? (The brief suggests so; iPhone changes the push setup notes.)
-5. Accent colour preference? Default proposal: violet-indigo on a near-black neutral background.
-6. OK to install Git and move the project out of OneDrive?
+Answered 2026-11-11:
+- Name: **Orbit** for now (user knows it can be renamed later; keep the name in one constant/config so renaming is cheap).
+- Phone: **Android + Chrome**.
+- Accent colour: no preference — "whatever looks classy and aesthetic". Designer's choice; proposal is violet-indigo on near-black neutrals.
+- The user has a personal Gmail (used for Git commits, and recommended for the future GitHub account). It is available as the fallback account for Google integrations in Phase 4.
+- The user is new to Git, GitHub, Supabase and Google Cloud: give click-by-click steps and explain what each service is for. Never ask them to paste secrets into chat — tell them which file to put them in.
+
+Still open:
+1. Exactly which addresses go in `ALLOWED_EMAILS`. Proposal: both the college account and the personal Gmail (so access survives graduation). Confirm at the start of Phase 1.
 
 ## Manual steps for the user
 
 Before Phase 1:
 - [x] Install Git for Windows.
-- [ ] Move the project folder out of OneDrive and reopen Claude Code there.
+- [x] Move the project folder out of OneDrive (now `C:\dev\orbit`).
+- [ ] Open a new Claude Code session in `C:\dev\orbit`; delete the old Desktop folder once it works.
 - [ ] Create a free Supabase project (region: Mumbai `ap-south-1`); keep the database password. Copy the **pooled** connection string (Connect → Transaction pooler).
 - [ ] Google Cloud: create a project and an OAuth client (Web application) with redirect URI `http://localhost:3000/api/auth/callback/google`. Only sign-in scopes are needed for now. Claude will give click-by-click steps at the start of Phase 1; the full Calendar/Gmail setup comes in Phase 4.
 

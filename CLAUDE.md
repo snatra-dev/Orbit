@@ -153,4 +153,4 @@ npm run db:seed      # seed default areas + settings row
 - Claude connector auth reference: https://claude.com/docs/connectors/building/authentication
 - Vercel Hobby cron: daily at most, hour precision, up to 100 jobs.
 - Local machine: Windows 11, Node 26, npm 11, PowerShell 5.1 (no `&&`). Git for Windows is at `C:\Program Files\Git\cmd\git.exe` (use the full path if `git` isn't on PATH in the session).
-- The project folder currently sits inside OneDrive. `node_modules`/`.next` inside a synced folder cause file-lock errors and endless syncing — move the project (e.g. `C:\dev\orbit`) before Phase 1.
+- The project lives at `C:\dev\orbit`. It was moved out of OneDrive on purpose (`node_modules`/`.next` in a synced folder cause file locks and endless syncing) — never work in a OneDrive path.
