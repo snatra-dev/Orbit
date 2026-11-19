@@ -2,8 +2,14 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { GcalEventBody } from "@/lib/gcal/event";
 import { schema } from "@/server/db";
-import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient } from "@/server/integrations/google";
-import { ensureCalendar, markAllEventsDirty, syncDirty } from "@/server/services/calendar-sync";
+import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient, type RawEvent } from "@/server/integrations/google";
+import {
+  ensureCalendar,
+  listGoogleEventsInRange,
+  markAllEventsDirty,
+  pullCalendarChanges,
+  syncDirty,
+} from "@/server/services/calendar-sync";
 import type { ServiceContext } from "@/server/services/context";
 import { createItem, deleteItem, restoreItem, setStatus, updateItem } from "@/server/services/items";
 import { stopRepeating } from "@/server/services/series";
@@ -24,13 +30,22 @@ const now = new Date("2026-11-19T04:30:00Z");
 const ctx: ServiceContext = { now, source: "manual" };
 const ist = (iso: string) => new Date(`${iso}+05:30`);
 
-/** In-memory stand-in for the Calendar API. */
+type StoredEvent = GcalEventBody & { calendarId: string; etag: string; updated: string };
+
+/** In-memory stand-in for the Calendar API, with a change log for incremental sync. */
 class FakeCalendar implements CalendarClient {
-  events = new Map<string, GcalEventBody & { calendarId: string }>();
-  calendars = [{ id: "primary@example.com", summary: "Me", accessRole: "owner", primary: true }];
+  events = new Map<string, StoredEvent>();
+  calendars = [
+    { id: "primary@example.com", summary: "Me", accessRole: "owner", primary: true, selected: true },
+    { id: "holidays", summary: "Holidays in India", accessRole: "reader", primary: false, selected: true },
+    { id: "hidden", summary: "Hidden", accessRole: "reader", primary: false, selected: false },
+  ];
+  others = new Map<string, RawEvent[]>();
   calls: string[] = [];
   failNext: Error | null = null;
+  expireTokens = false;
   private seq = 0;
+  private log: { seq: number; id: string }[] = [];
 
   private maybeFail() {
     if (this.failNext) {
@@ -39,35 +54,68 @@ class FakeCalendar implements CalendarClient {
       throw e;
     }
   }
-  async listCalendars() {
-    return this.calendars;
+  private touch(id: string) {
+    this.log.push({ seq: ++this.seq, id });
+    return this.seq;
+  }
+  async listCalendars(minAccessRole: "reader" | "writer" = "writer") {
+    return this.calendars.filter((c) => minAccessRole === "reader" || c.accessRole !== "reader");
   }
   async createCalendar(summary: string) {
-    const c = { id: `cal-${summary}`, summary, accessRole: "owner", primary: false };
+    const c = { id: `cal-${summary}`, summary, accessRole: "owner", primary: false, selected: true };
     this.calendars.push(c);
     return c;
+  }
+  async listEvents(calendarId: string) {
+    this.calls.push(`list:${calendarId}`);
+    return this.others.get(calendarId) ?? [];
+  }
+  async listChanges(_calendarId: string, opts: { syncToken?: string | null }) {
+    if (opts.syncToken && this.expireTokens) {
+      this.expireTokens = false;
+      throw new GoogleApiError(410, "Sync token is no longer valid");
+    }
+    const since = opts.syncToken ? Number(opts.syncToken.slice(1)) : 0;
+    const ids = [...new Set(this.log.filter((l) => l.seq > since).map((l) => l.id))];
+    const items: RawEvent[] = ids.map((id) => {
+      const e = this.events.get(id);
+      if (!e) return { id, status: "cancelled" };
+      return { id, etag: e.etag, updated: e.updated, status: "confirmed", summary: e.summary, start: e.start, end: e.end };
+    });
+    return { items, nextSyncToken: `t${this.seq}` };
   }
   async insertEvent(calendarId: string, body: GcalEventBody) {
     this.calls.push("insert");
     this.maybeFail();
-    const id = `evt${++this.seq}`;
-    this.events.set(id, { ...body, calendarId });
-    return { id, etag: `"${this.seq}"` };
+    const id = `evt${this.seq + 1}`;
+    const n = this.touch(id);
+    this.events.set(id, { ...body, calendarId, etag: `"${n}"`, updated: new Date().toISOString() });
+    return { id, etag: `"${n}"` };
   }
   async updateEvent(calendarId: string, eventId: string, body: GcalEventBody) {
     this.calls.push("update");
     this.maybeFail();
     if (!this.events.has(eventId)) throw new GoogleApiError(404, "Not Found");
-    this.events.set(eventId, { ...body, calendarId });
-    return { id: eventId, etag: `"u${++this.seq}"` };
+    const n = this.touch(eventId);
+    this.events.set(eventId, { ...body, calendarId, etag: `"${n}"`, updated: new Date().toISOString() });
+    return { id: eventId, etag: `"${n}"` };
   }
   async deleteEvent(_calendarId: string, eventId: string) {
     this.calls.push("delete");
     this.maybeFail();
-    this.events.delete(eventId);
+    if (this.events.delete(eventId)) this.touch(eventId);
+  }
+  /** Someone edits the event in Google Calendar. */
+  remoteEdit(id: string, patch: Partial<GcalEventBody>, at = new Date(Date.now() + 1000)) {
+    const e = this.events.get(id)!;
+    const n = this.touch(id);
+    this.events.set(id, { ...e, ...patch, etag: `"r${n}"`, updated: at.toISOString() });
+  }
+  remoteDelete(id: string) {
+    this.events.delete(id);
+    this.touch(id);
   }
 }
-
 let testDb: Awaited<ReturnType<typeof createTestDb>>;
 let fake: FakeCalendar;
 const hooks = globalThis as { __orbitCalendarClient?: CalendarClient };
@@ -93,7 +141,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await testDb.db.delete(schema.items);
   await testDb.db.delete(schema.googleConnections);
-  await updateSettings({ gcalPopups: false });
+  await updateSettings({ gcalPopups: false, gcalImportEnabled: true, showGcalEvents: true });
   fake = new FakeCalendar();
   hooks.__orbitCalendarClient = fake;
 });
@@ -225,5 +273,136 @@ describe("calendar sync", () => {
     expect(result?.updated).toBe(1);
     const r = await row(item.id);
     expect(fake.events.get(r.gcalEventId!)?.reminders.overrides).toEqual([{ method: "popup", minutes: 60 }]);
+  });
+});
+
+describe("pull from Google Calendar", () => {
+  const eventOf = async (id: string) => (await row(id)).gcalEventId!;
+
+  it("ignores Orbit's own writes coming back", async () => {
+    await connect();
+    await task("Essay");
+    const result = await pullCalendarChanges(ctx);
+    expect(result).toMatchObject({ applied: 0, dropped: 0 });
+    expect(result!.seen).toBeGreaterThan(0);
+  });
+
+  it("copies a moved or renamed event onto the item, without pushing it back", async () => {
+    await connect();
+    const item = await task("Essay");
+    await pullCalendarChanges(ctx); // first full listing
+    fake.remoteEdit(await eventOf(item.id), {
+      summary: "Due: Essay (final)",
+      start: { dateTime: "2026-11-29T12:30:00.000Z", timeZone: "Asia/Kolkata" },
+      end: { dateTime: "2026-11-29T13:00:00.000Z", timeZone: "Asia/Kolkata" },
+    });
+    const callsBefore = fake.calls.length;
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ applied: 1 });
+    const r = await row(item.id);
+    expect(r.title).toBe("Essay (final)");
+    expect(r.dueAt?.toISOString()).toBe("2026-11-29T12:30:00.000Z");
+    expect(r.gcalSyncStatus).toBe("synced");
+    expect(fake.calls.length).toBe(callsBefore);
+    // Settled: nothing more to push or pull.
+    expect((await syncDirty(ctx))?.updated).toBe(0);
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ applied: 0 });
+  });
+
+  it("reads all-day changes and multi-day events", async () => {
+    await connect();
+    const fest = await createItem(
+      { type: "event", title: "Fest", startAt: ist("2026-12-04T18:00:00"), endAt: ist("2026-12-04T20:00:00") },
+      ctx,
+    );
+    await pullCalendarChanges(ctx);
+    fake.remoteEdit(await eventOf(fest.id), { start: { date: "2026-12-05" }, end: { date: "2026-12-08" } });
+    await pullCalendarChanges(ctx);
+    const r = await row(fest.id);
+    expect(r.allDay).toBe(true);
+    expect(r.startAt?.toISOString()).toBe(ist("2026-12-05T00:00:00").toISOString());
+    expect(r.endAt?.toISOString()).toBe(ist("2026-12-07T00:00:00").toISOString());
+  });
+
+  it("marks an item dropped when its event is deleted, but keeps finished items finished", async () => {
+    await connect();
+    const open = await task("Viva");
+    const done = await task("Quiz");
+    await setStatus({ id: done.id, status: "done" }, ctx);
+    await pullCalendarChanges(ctx);
+    fake.remoteDelete(await eventOf(open.id));
+    fake.remoteDelete(await eventOf(done.id));
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ dropped: 1 });
+    expect((await row(open.id)).status).toBe("dropped");
+    const d = await row(done.id);
+    expect(d.status).toBe("done");
+    expect(d.gcalEventId).toBeNull();
+    // A dropped item doesn't come back on the next push.
+    expect((await syncDirty(ctx))?.created).toBe(0);
+  });
+
+  it("last write wins when both sides changed", async () => {
+    await connect();
+    const item = await task("Report");
+    await pullCalendarChanges(ctx);
+    const eventId = await eventOf(item.id);
+
+    // Orbit edit that couldn't be pushed, then an *older* calendar edit arrives: Orbit wins.
+    fake.failNext = new GoogleApiError(500, "Backend Error");
+    await updateItem({ id: item.id, title: "Report (Orbit)" }, ctx);
+    fake.remoteEdit(eventId, { summary: "Due: Report (Google)" }, new Date(Date.now() - 3_600_000));
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ keptOrbit: 1, applied: 0 });
+    expect((await row(item.id)).title).toBe("Report (Orbit)");
+    expect(fake.events.get(eventId)?.summary).toBe("Due: Report (Orbit)");
+
+    // A *newer* calendar edit wins over an unpushed Orbit edit.
+    fake.failNext = new GoogleApiError(500, "Backend Error");
+    await updateItem({ id: item.id, title: "Report v3 (Orbit)" }, ctx);
+    fake.remoteEdit(eventId, { summary: "Due: Report v3 (Google)" }, new Date(Date.now() + 3_600_000));
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ applied: 1 });
+    expect((await row(item.id)).title).toBe("Report v3 (Google)");
+  });
+
+  it("starts over when Google expires the sync token", async () => {
+    await connect();
+    const item = await task("Lab");
+    await pullCalendarChanges(ctx);
+    fake.remoteEdit(await eventOf(item.id), { summary: "Due: Lab 2" });
+    fake.expireTokens = true;
+    expect(await pullCalendarChanges(ctx)).toMatchObject({ applied: 1 });
+    expect((await row(item.id)).title).toBe("Lab 2");
+  });
+
+  it("does nothing while switched off", async () => {
+    await connect();
+    await updateSettings({ gcalImportEnabled: false });
+    expect(await pullCalendarChanges(ctx)).toBeNull();
+  });
+});
+
+describe("other Google events in the Calendar view", () => {
+  const range = { from: "2026-11-16", to: "2026-11-22" };
+
+  it("lists events from ticked calendars, not Orbit's own or hidden ones", async () => {
+    await connect();
+    fake.others.set("primary@example.com", [
+      { id: "a", summary: "Dentist", start: { dateTime: "2026-11-20T05:00:00Z" }, end: { dateTime: "2026-11-20T06:00:00Z" } },
+      { id: "b", summary: "Cancelled", status: "cancelled", start: { dateTime: "2026-11-20T05:00:00Z" } },
+      { id: "c", summary: "Due: Essay", start: { dateTime: "2026-11-20T05:00:00Z" }, extendedProperties: { private: { orbitItemId: "x" } } },
+    ]);
+    fake.others.set("holidays", [{ id: "h", summary: "Guru Nanak Jayanti", start: { date: "2026-11-21" }, end: { date: "2026-11-22" } }]);
+    fake.others.set("hidden", [{ id: "z", summary: "Secret", start: { date: "2026-11-20" } }]);
+
+    const events = await listGoogleEventsInRange(range);
+    expect(events.map((e) => e.title)).toEqual(["Dentist", "Guru Nanak Jayanti"]);
+    expect(events[0]).toMatchObject({ calendar: "Me", allDay: false });
+    expect(fake.calls).not.toContain("list:cal-Orbit");
+    expect(fake.calls).not.toContain("list:hidden");
+  });
+
+  it("shows nothing when switched off or not connected", async () => {
+    expect(await listGoogleEventsInRange(range)).toEqual([]);
+    await connect();
+    await updateSettings({ showGcalEvents: false });
+    expect(await listGoogleEventsInRange({ from: "2026-12-01", to: "2026-12-07" })).toEqual([]);
   });
 });

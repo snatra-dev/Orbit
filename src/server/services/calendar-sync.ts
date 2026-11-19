@@ -3,8 +3,10 @@ import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { APP_NAME } from "@/lib/config";
 import { env } from "@/lib/env";
 import { itemToEvent } from "@/lib/gcal/event";
+import { itemPatchFromEvent, toExternalEvent, type ExternalEvent } from "@/lib/gcal/incoming";
+import { addLocalDays, localDateOf, startOfLocalDate, type LocalDate } from "@/lib/time";
 import { db, schema } from "../db";
-import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient } from "../integrations/google";
+import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient, type RawEvent } from "../integrations/google";
 import { calendarClient, forgetCalendarEvents, getConnection, updateConnection, type Connection } from "./google";
 import { getSettings } from "./settings";
 
@@ -170,6 +172,202 @@ export async function syncDirty(ctx: { now: Date }, limit = 500) {
     )
     .limit(limit);
   return syncItems(rows.map((r) => r.id));
+}
+
+// ---------------------------------------------------------------------------
+// Pull: edits made in Google Calendar (opt-in: settings.gcal_import_enabled)
+// ---------------------------------------------------------------------------
+
+export type PullResult = { applied: number; dropped: number; keptOrbit: number; seen: number };
+
+/**
+ * Reads what changed on Orbit's calendar since the last pull (incremental sync token) and
+ * applies it, last write wins:
+ * - our own pushes come back with the etag we stored → ignored;
+ * - an edited time or title → copied onto the item, unless the item changed in Orbit
+ *   after the calendar edit (then Orbit's version is pushed again);
+ * - a deleted event → the item is marked dropped (still listed under Done, reversible),
+ *   unless it changed in Orbit since the last push (then the event is re-created).
+ * Events Orbit didn't make are left alone.
+ */
+export async function pullCalendarChanges(ctx: { now: Date }): Promise<PullResult | null> {
+  const conn = await activeCalendar();
+  if (!conn) return null;
+  if (!(await getSettings()).gcalImportEnabled) return null;
+  const client = calendarClient();
+  const result: PullResult = { applied: 0, dropped: 0, keptOrbit: 0, seen: 0 };
+
+  let syncToken = conn.calendarSyncToken;
+  let pageToken: string | undefined;
+  let nextSyncToken: string | undefined;
+  let restarted = false;
+  const repush: string[] = [];
+
+  for (;;) {
+    let page;
+    try {
+      page = await client.listChanges(conn.calendarId, { syncToken, pageToken });
+    } catch (error) {
+      // Expired token: start again with a full listing (once).
+      if (error instanceof GoogleApiError && error.status === 410 && !restarted) {
+        restarted = true;
+        syncToken = null;
+        pageToken = undefined;
+        continue;
+      }
+      throw error;
+    }
+    for (const event of page.items) {
+      result.seen++;
+      const outcome = await applyRemoteEvent(event, ctx);
+      if (outcome === "applied") result.applied++;
+      if (outcome === "dropped") result.dropped++;
+      if (outcome.startsWith("repush:")) {
+        result.keptOrbit++;
+        repush.push(outcome.slice(7));
+      }
+    }
+    pageToken = page.nextPageToken;
+    if (!pageToken) {
+      nextSyncToken = page.nextSyncToken;
+      break;
+    }
+  }
+
+  await updateConnection("calendar", {
+    calendarSyncToken: nextSyncToken ?? syncToken ?? null,
+    lastSyncAt: new Date(),
+  });
+  if (repush.length) await syncItems(repush);
+  return result;
+}
+
+async function applyRemoteEvent(
+  event: RawEvent,
+  ctx: { now: Date },
+): Promise<"ignored" | "applied" | "dropped" | `repush:${string}`> {
+  const [row] = await db().select().from(items).where(eq(items.gcalEventId, event.id)).limit(1);
+  if (!row || row.deletedAt) return "ignored";
+  if (event.etag && event.etag === row.gcalEtag) return "ignored"; // our own write echoing back
+  if (event.recurrence?.length) return "ignored"; // made repeating in Google: not supported, keep Orbit's
+
+  const changedInOrbit = !row.gcalSyncedAt || row.updatedAt > row.gcalSyncedAt;
+  const remoteAt = event.updated ? new Date(event.updated) : ctx.now;
+  const orbitWins = changedInOrbit && row.updatedAt > remoteAt;
+
+  if (event.status === "cancelled") {
+    if (changedInOrbit) {
+      // Forget the dead event; the push creates a fresh one.
+      await record(row, { gcalEventId: null, gcalEtag: null, gcalSyncStatus: "pending" });
+      return `repush:${row.id}`;
+    }
+    if (row.status === "done") {
+      // Tidying finished deadlines out of the calendar shouldn't un-finish them.
+      await record(row, { gcalEventId: null, gcalEtag: null, gcalSyncStatus: "none", gcalError: null });
+      return "ignored";
+    }
+    const stamp = new Date();
+    await db()
+      .update(items)
+      .set({
+        status: "dropped",
+        completedAt: null,
+        gcalEventId: null,
+        gcalEtag: null,
+        gcalSyncStatus: "none",
+        gcalError: null,
+        updatedAt: stamp,
+        gcalSyncedAt: stamp,
+      })
+      .where(eq(items.id, row.id));
+    return "dropped";
+  }
+
+  if (orbitWins) return `repush:${row.id}`;
+
+  const patch = itemPatchFromEvent(event, row.type);
+  if (!patch) return "ignored";
+  const next = {
+    title: patch.title ?? row.title,
+    dueAt: patch.dueAt !== undefined ? patch.dueAt : row.dueAt,
+    startAt: patch.startAt !== undefined ? patch.startAt : row.startAt,
+    endAt: patch.endAt !== undefined ? patch.endAt : row.endAt,
+    allDay: patch.allDay,
+  };
+  const anchorBefore = (row.dueAt ?? row.startAt)?.getTime();
+  const anchorAfter = (next.dueAt ?? next.startAt)?.getTime();
+  const stamp = new Date();
+  await db()
+    .update(items)
+    .set({
+      ...next,
+      // A new deadline restarts the reminder spacing, as for edits made in Orbit.
+      ...(anchorBefore !== anchorAfter ? { reminderAnchorOn: localDateOf(ctx.now), snoozedUntil: null } : {}),
+      gcalEtag: event.etag ?? row.gcalEtag,
+      gcalSyncStatus: "synced",
+      gcalError: null,
+      updatedAt: stamp,
+      gcalSyncedAt: stamp,
+    })
+    .where(eq(items.id, row.id));
+  return "applied";
+}
+
+let lastPull = 0;
+/** For page loads: pull at most every few minutes, after the response. */
+export async function pullIfStale(ctx: { now: Date }, minutes = 5) {
+  if (Date.now() - lastPull < minutes * 60_000) return;
+  lastPull = Date.now();
+  try {
+    await pullCalendarChanges(ctx);
+  } catch (error) {
+    console.error("Calendar pull failed:", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The user's other Google events, greyed out in the Calendar view
+// ---------------------------------------------------------------------------
+
+const MAX_OTHER_CALENDARS = 10;
+const otherEventsCache = new Map<string, { at: number; events: ExternalEvent[] }>();
+
+/**
+ * Events from the calendars ticked in Google Calendar (except Orbit's own) in the range.
+ * Best effort: a failing calendar just shows nothing. Cached for two minutes.
+ */
+export async function listGoogleEventsInRange(range: { from: LocalDate; to: LocalDate }): Promise<ExternalEvent[]> {
+  const conn = await activeCalendar();
+  if (!conn || !(await getSettings()).showGcalEvents) return [];
+  const key = `${conn.calendarId}|${range.from}|${range.to}`;
+  const hit = otherEventsCache.get(key);
+  if (hit && Date.now() - hit.at < 120_000) return hit.events;
+
+  const client = calendarClient();
+  try {
+    const calendars = (await client.listCalendars("reader"))
+      .filter((c) => c.selected && c.id !== conn.calendarId)
+      .slice(0, MAX_OTHER_CALENDARS);
+    const timeMin = startOfLocalDate(range.from);
+    const timeMax = startOfLocalDate(addLocalDays(range.to, 1));
+    const lists = await Promise.all(
+      calendars.map(async (c) => {
+        try {
+          const raw = await client.listEvents(c.id, { timeMin, timeMax });
+          return raw.map((e) => toExternalEvent(e, c.summary)).filter((e): e is ExternalEvent => e !== null);
+        } catch (error) {
+          console.error(`Couldn't read Google calendar ${c.summary}:`, error);
+          return [];
+        }
+      }),
+    );
+    const events = lists.flat().sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+    otherEventsCache.set(key, { at: Date.now(), events });
+    return events;
+  } catch (error) {
+    if (!(error instanceof GoogleAuthRevokedError)) console.error("Couldn't list Google calendars:", error);
+    return [];
+  }
 }
 
 /** Items whose last push failed (shown in Settings). */

@@ -48,12 +48,38 @@ export async function setCalendarPopupsAction(on: boolean) {
   });
 }
 
-/** Retries failed items and pushes anything changed. */
+/** Brings in Google-side edits (if switched on), then retries failed items and pushes anything changed. */
 export async function syncCalendarNowAction() {
   return run(async (ctx) => {
+    const pulled = await sync.pullCalendarChanges(ctx);
     const result = await sync.syncDirty(ctx);
     if (!result) throw new ValidationError("Google Calendar isn't connected.");
-    return { pushed: result.created + result.updated + result.deleted, failed: result.error };
+    return {
+      pushed: result.created + result.updated + result.deleted,
+      failed: result.error,
+      pulled: pulled ? pulled.applied + pulled.dropped : 0,
+    };
+  });
+}
+
+/** Bring edits made in Google Calendar back into Orbit (off by default). */
+export async function setCalendarImportAction(on: boolean) {
+  return run(async (ctx) => {
+    await updateSettings({ gcalImportEnabled: on });
+    if (on) {
+      // Start from a full listing so nothing changed while it was off is missed.
+      await google.updateConnection("calendar", { calendarSyncToken: null });
+      after(() => sync.pullCalendarChanges(ctx).catch((e: unknown) => console.error("Calendar pull failed:", e)));
+    }
+    return null;
+  });
+}
+
+/** Show the user's other Google calendars, greyed out, in the Calendar view. */
+export async function setShowGoogleEventsAction(on: boolean) {
+  return run(async () => {
+    await updateSettings({ showGcalEvents: on });
+    return null;
   });
 }
 

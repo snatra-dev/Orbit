@@ -9,7 +9,9 @@ import {
   chooseCalendarAction,
   disconnectCalendarAction,
   listCalendarsAction,
+  setCalendarImportAction,
   setCalendarPopupsAction,
+  setShowGoogleEventsAction,
   syncCalendarNowAction,
   useOrbitCalendarAction,
 } from "@/server/actions/google";
@@ -26,6 +28,8 @@ export type CalendarConnectionProps = {
     lastError: string | null;
   } | null;
   popups: boolean;
+  importChanges: boolean;
+  showOtherEvents: boolean;
   failedItems: number;
   /** ?google=… after the connect flow. */
   result: string | null;
@@ -85,6 +89,18 @@ function Switch({
   );
 }
 
+function SettingRow(props: { title: string; text: string; checked: boolean; disabled: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-start justify-between gap-4 border-t pt-4">
+      <div className="text-sm">
+        <p className="font-medium">{props.title}</p>
+        <p className="text-muted-foreground">{props.text}</p>
+      </div>
+      <Switch checked={props.checked} label={props.title} disabled={props.disabled} onChange={props.onChange} />
+    </div>
+  );
+}
+
 function when(iso: string | null) {
   if (!iso) return "not yet";
   return new Intl.DateTimeFormat("en-IN", {
@@ -98,7 +114,7 @@ function when(iso: string | null) {
 }
 
 export function GoogleCalendarSettings(props: CalendarConnectionProps) {
-  const { configured, connection, popups, failedItems, result, appName } = props;
+  const { configured, connection, popups, importChanges, showOtherEvents, failedItems, result, appName } = props;
   const [pending, startTransition] = useTransition();
   const [calendars, setCalendars] = useState<{ id: string; summary: string; primary: boolean }[] | null>(null);
 
@@ -184,7 +200,11 @@ export function GoogleCalendarSettings(props: CalendarConnectionProps) {
               disabled={pending}
               onClick={() =>
                 act(syncCalendarNowAction, (d) =>
-                  d.failed ? `${d.pushed} updated, ${d.failed} failed` : d.pushed ? `${d.pushed} updated` : "Everything is up to date",
+                  d.failed
+                    ? `${d.pushed + d.pulled} updated, ${d.failed} failed`
+                    : d.pushed + d.pulled
+                      ? `${d.pushed + d.pulled} updated`
+                      : "Everything is up to date",
                 )
               }
             >
@@ -221,6 +241,22 @@ export function GoogleCalendarSettings(props: CalendarConnectionProps) {
               onChange={(on) => act(() => setCalendarPopupsAction(on), () => (on ? "Pop-ups on" : "Pop-ups off"))}
             />
           </div>
+
+          <SettingRow
+            title="Bring changes from Google Calendar back"
+            text={`Move or rename one of ${appName}'s events in Google Calendar and the item follows. Deleting the event marks the item dropped. If both sides changed, the newer edit wins.`}
+            checked={importChanges}
+            disabled={pending}
+            onChange={(on) => act(() => setCalendarImportAction(on), () => (on ? "Changes from Google will come back" : "Off"))}
+          />
+
+          <SettingRow
+            title="Show my other Google events in Calendar"
+            text={`Events from the calendars ticked in Google Calendar appear greyed out in ${appName}'s Calendar view. They stay in Google; ${appName} doesn't change them.`}
+            checked={showOtherEvents}
+            disabled={pending}
+            onChange={(on) => act(() => setShowGoogleEventsAction(on), () => (on ? "Showing Google events" : "Hidden"))}
+          />
 
           <div className="space-y-2 border-t pt-4 text-sm">
             <p className="font-medium">Which calendar</p>

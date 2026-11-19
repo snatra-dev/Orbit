@@ -86,6 +86,8 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
                   : null
               }
               popups={settings.gcalPopups}
+              importChanges={settings.gcalImportEnabled}
+              showOtherEvents={settings.showGcalEvents}
               failedItems={failedItems}
               result={typeof googleResult === "string" ? googleResult : null}
               appName={APP_NAME}

@@ -1,8 +1,11 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { after } from "next/server";
+import type { ReactNode } from "react";
 import { areaColorValue } from "@/components/area-icon";
 import { CalendarPill } from "@/components/calendar/calendar-pill";
+import { ExternalList, ExternalPill } from "@/components/calendar/external-event";
 import { ItemGroup } from "@/components/items/item-row";
 import { Page } from "@/components/page";
 import {
@@ -15,9 +18,11 @@ import {
   weekDays,
   type CalendarView,
 } from "@/lib/calendar";
+import type { ExternalEvent } from "@/lib/gcal/incoming";
 import { localDateOf, type LocalDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { requireUserOrRedirect } from "@/server/auth";
+import { listGoogleEventsInRange, pullIfStale } from "@/server/services/calendar-sync";
 import { isOverdue, listItemsInRange, type ItemView } from "@/server/services/items";
 
 export const metadata: Metadata = { title: "Calendar" };
@@ -61,9 +66,15 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
   const dateParam = first(params.date);
   const date = isLocalDate(dateParam) ? dateParam : today;
 
-  const items = await listItemsInRange(visibleRange(view, date), { now });
+  const range = visibleRange(view, date);
+  const items = await listItemsInRange(range, { now });
+  const external = await listGoogleEventsInRange(range);
+  // Edits made in Google Calendar (if switched on) arrive after this response; the next load shows them.
+  after(() => pullIfStale({ now: new Date() }));
   const byDay = groupByDay(items);
+  const externalByDay = groupByDay(external);
   const overdue = (i: ItemView) => isOverdue(i, now);
+  const viewProps = { date, today, byDay, externalByDay, overdue };
 
   return (
     <Page
@@ -113,9 +124,9 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
       }
     >
       {view === "month" ? (
-        <MonthView date={date} today={today} byDay={byDay} overdue={overdue} />
+        <MonthView {...viewProps} />
       ) : (
-        <WeekView date={date} today={today} byDay={byDay} overdue={overdue} />
+        <WeekView {...viewProps} />
       )}
     </Page>
   );
@@ -125,8 +136,24 @@ type ViewProps = {
   date: LocalDate;
   today: LocalDate;
   byDay: Map<LocalDate, ItemView[]>;
+  externalByDay: Map<LocalDate, ExternalEvent[]>;
   overdue: (item: ItemView) => boolean;
 };
+
+/** A day's items and greyed Google events in time order (all-day and carried-over first). */
+function dayEntries(day: LocalDate, { byDay, externalByDay, overdue }: ViewProps): { key: string; node: ReactNode }[] {
+  const items = (byDay.get(day) ?? []).map((item) => ({
+    key: item.id,
+    at: (item.dueAt ?? item.startAt)?.getTime() ?? 0,
+    node: <CalendarPill key={item.id} item={item} day={day} overdue={overdue(item)} />,
+  }));
+  const external = (externalByDay.get(day) ?? []).map((event) => ({
+    key: event.id,
+    at: event.startAt.getTime(),
+    node: <ExternalPill key={event.id} event={event} day={day} />,
+  }));
+  return [...items, ...external].sort((a, b) => a.at - b.at);
+}
 
 function DayNumber({ day, today, muted }: { day: LocalDate; today: LocalDate; muted?: boolean }) {
   return (
@@ -142,7 +169,8 @@ function DayNumber({ day, today, muted }: { day: LocalDate; today: LocalDate; mu
   );
 }
 
-function MonthView({ date, today, byDay, overdue }: ViewProps) {
+function MonthView(props: ViewProps) {
+  const { date, today, byDay, externalByDay } = props;
   const weeks = monthGrid(date);
   const selected = byDay.get(date) ?? [];
   return (
@@ -158,6 +186,8 @@ function MonthView({ date, today, byDay, overdue }: ViewProps) {
         <div className="grid grid-cols-7">
           {weeks.flat().map((day, i) => {
             const dayItems = byDay.get(day) ?? [];
+            const dayExternal = externalByDay.get(day) ?? [];
+            const entries = dayEntries(day, props);
             const inMonth = isSameMonth(day, date);
             const isSelected = day === date;
             return (
@@ -175,13 +205,13 @@ function MonthView({ date, today, byDay, overdue }: ViewProps) {
                   scroll={false}
                   aria-label={`${fmt(day, { weekday: "long", day: "numeric", month: "long" })}, ${dayItems.length} ${
                     dayItems.length === 1 ? "item" : "items"
-                  }`}
+                  }${dayExternal.length ? `, ${dayExternal.length} Google ${dayExternal.length === 1 ? "event" : "events"}` : ""}`}
                   aria-current={isSelected ? "date" : undefined}
                   className="flex flex-col items-center gap-1 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:items-start"
                 >
                   <DayNumber day={day} today={today} muted={!inMonth} />
                   {/* Phone: dots only. */}
-                  {dayItems.length ? (
+                  {entries.length ? (
                     <span className="flex gap-0.5 md:hidden" aria-hidden>
                       {dayItems.slice(0, 3).map((item) => (
                         <span
@@ -192,20 +222,21 @@ function MonthView({ date, today, byDay, overdue }: ViewProps) {
                           }}
                         />
                       ))}
+                      {dayItems.length < 3 && dayExternal.length ? (
+                        <span className="size-1.5 rounded-full border border-muted-foreground/70" />
+                      ) : null}
                     </span>
                   ) : null}
                 </Link>
                 {/* Desktop: pills. */}
                 <div className="mt-1 hidden space-y-0.5 md:block">
-                  {dayItems.slice(0, CELL_LIMIT).map((item) => (
-                    <CalendarPill key={item.id} item={item} day={day} overdue={overdue(item)} />
-                  ))}
-                  {dayItems.length > CELL_LIMIT ? (
+                  {entries.slice(0, CELL_LIMIT).map((e) => e.node)}
+                  {entries.length > CELL_LIMIT ? (
                     <Link
                       href={href("week", day)}
                       className="block px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
                     >
-                      +{dayItems.length - CELL_LIMIT} more
+                      +{entries.length - CELL_LIMIT} more
                     </Link>
                   ) : null}
                 </div>
@@ -220,18 +251,20 @@ function MonthView({ date, today, byDay, overdue }: ViewProps) {
         items={selected}
         empty="Nothing on this day."
       />
+      <ExternalList events={externalByDay.get(date) ?? []} day={date} />
     </div>
   );
 }
 
-function WeekView({ date, today, byDay, overdue }: ViewProps) {
+function WeekView(props: ViewProps) {
+  const { date, today, byDay, externalByDay } = props;
   const days = weekDays(date);
   return (
     <>
       {/* Desktop: seven columns. */}
       <div className="hidden grid-cols-7 gap-2 md:grid">
         {days.map((day) => {
-          const dayItems = byDay.get(day) ?? [];
+          const entries = dayEntries(day, props);
           return (
             <section
               key={day}
@@ -246,10 +279,8 @@ function WeekView({ date, today, byDay, overdue }: ViewProps) {
                 <DayNumber day={day} today={today} />
               </h2>
               <div className="space-y-1">
-                {dayItems.map((item) => (
-                  <CalendarPill key={item.id} item={item} day={day} overdue={overdue(item)} />
-                ))}
-                {dayItems.length === 0 ? <p className="px-1.5 text-xs text-muted-foreground/60">—</p> : null}
+                {entries.map((e) => e.node)}
+                {entries.length === 0 ? <p className="px-1.5 text-xs text-muted-foreground/60">—</p> : null}
               </div>
             </section>
           );
@@ -258,12 +289,14 @@ function WeekView({ date, today, byDay, overdue }: ViewProps) {
       {/* Phone: an agenda, day by day. */}
       <div className="space-y-6 md:hidden">
         {days.map((day) => (
-          <ItemGroup
-            key={day}
+          <div key={day}>
+            <ItemGroup
             title={day === today ? `Today · ${fmt(day, { weekday: "short", day: "numeric" })}` : fmt(day, { weekday: "long", day: "numeric", month: "short" })}
             items={byDay.get(day) ?? []}
             empty="Nothing planned."
-          />
+            />
+            <ExternalList events={externalByDay.get(day) ?? []} day={day} />
+          </div>
         ))}
       </div>
     </>

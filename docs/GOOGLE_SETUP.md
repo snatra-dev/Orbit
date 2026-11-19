@@ -158,6 +158,10 @@ Restart the app after saving: stop `npm run dev` with Ctrl+C, then start it agai
 Orbit then creates the **Orbit** calendar, if it doesn't already exist, and adds every open
 item that has a date.
 
+**Two more switches in the same section:**
+- **Show my other Google events in Calendar** (on by default): events from the calendars you've ticked in Google Calendar (your main one, holidays, shared ones) appear greyed out in Orbit's Calendar view. Orbit only reads them.
+- **Bring changes from Google Calendar back** (off by default): move or rename one of Orbit's events in Google Calendar and the item follows. Deleting the event marks the item dropped. If both sides changed, the newer edit wins. Changes come in when you press **Sync now**, when you open Orbit's Calendar, and (from Phase 5) every 15 minutes.
+
 **Turning on Google's own pop-up reminders:** they're off by default because Orbit sends its
 own reminders from Phase 5. To get Google's too, switch on **Google Calendar pop-up
 reminders** in Settings. Orbit updates the existing events.
@@ -175,6 +179,7 @@ reminders** in Settings. Orbit updates the existing events.
 4. Tick it done in Orbit. The event title gets a ✓.
 5. Delete it in Orbit. The event disappears. If you press Undo, it comes back.
 6. Open the item in Orbit. Its sheet says **Synced to Google Calendar**.
+7. Optional: switch on **Bring changes from Google Calendar back**, drag an Orbit event to another time in Google Calendar, then press **Sync now** in Orbit. The item's time changes.
 
 **A week later:** open Settings. It should still say **Connected**, and a new item should
 still appear in Google Calendar. With Personal mode it stays connected. Projects in normal

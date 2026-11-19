@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–3 and 4a are complete and committed. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 4b — pull-sync from Google Calendar (incremental `syncToken`, last write wins, `gcal_import_enabled`) and showing the user's other Google events greyed out in the Calendar view (`show_gcal_events`). Then Phase 5. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–4 are complete and committed (4a push, 4b pull + other events). 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 5 — Reminders. First show the user the schedule for 3/8/20/45/90-day deadlines and get approval before wiring anything (brief requirement). The tick must also call `materialiseAllSeries`, `pullCalendarChanges`, `syncDirty`, and send a push when a Google connection flips to `needs_reconnect`. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -13,11 +13,21 @@ Last updated: 2026-11-20
 - [x] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE subset + 8-week materialisation), mobile floating add button, `?item=<id>` deep link, Playwright smoke tests.
 - [x] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell. Also: area management in Settings (missed in Phase 2).
 - [x] **4a. Google Calendar push** — `docs/GOOGLE_SETUP.md`; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, calendar picker, reconnect banner.
-- [ ] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
+- [x] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
 - [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 4b — what exists now
+
+- Pull (`pullCalendarChanges` in `calendar-sync.ts`, off by default; Settings → "Bring changes from Google Calendar back"): incremental `syncToken` on Orbit's calendar (full listing on first run, after switching it on, or when Google answers 410). Echoes of Orbit's own writes are skipped by etag. A moved/renamed event updates the item (title without "Due:"/"✓", times, all-day), without pushing back. A deleted event marks the item **dropped**, except finished items (just unlinked) and items changed in Orbit since the last push (event re-created). Both sides changed → newer edit wins (event `updated` vs item `updated_at`). Events made repeating in Google and events Orbit didn't create are ignored.
+- When it runs: Settings → Sync now (pull, then push); after a Calendar page load (`after()`, at most every 5 minutes per server instance); from Phase 5 the tick.
+- Other events (`listGoogleEventsInRange`, on by default; Settings → "Show my other Google events"): calendars ticked in Google Calendar (up to 10, read access is enough), minus Orbit's own; cached 2 minutes; failures show nothing. Calendar view: dashed, greyed pills in time order with Orbit's items, open in Google Calendar; phone: hollow dot + "From Google Calendar" list under the day.
+- Pure rules in `src/lib/gcal/incoming.ts` (event → item patch, event → greyed entry).
+- Tests: 134 unit/service + 12 Playwright.
+
+Verified: lint, typecheck, unit tests, Playwright; Calendar month/week (desktop + phone) and Settings with a temporary fake Google calendar plugged into the local server (removed afterwards). **Not verified:** real Google round trip.
 
 ## Phase 4a — what exists now
 
@@ -82,6 +92,13 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 4b (details in `CLAUDE.md`)
+
+- An event deleted in Google Calendar marks the item **dropped**, not deleted: still listed under Done, reversible by setting it back to To do. Finished items stay finished.
+- Pull is opt-in (the brief calls it optional); showing other events is on by default (the brief says "optionally … greyed out"; it's read-only and harmless).
+- No cron yet, so pulls happen on "Sync now" and Calendar page loads until Phase 5's tick.
+- Only Orbit's own events are imported; events created directly in Google stay there (shown greyed out).
 
 ## Decisions made in Phase 4a (details in `CLAUDE.md`)
 

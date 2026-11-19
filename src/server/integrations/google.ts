@@ -148,12 +148,45 @@ export function emailFromIdToken(idToken: string): string | null {
 // Calendar v3
 // ---------------------------------------------------------------------------
 
-export type CalendarSummary = { id: string; summary: string; accessRole: string; primary: boolean };
+export type CalendarSummary = {
+  id: string;
+  summary: string;
+  accessRole: string;
+  primary: boolean;
+  /** Ticked in the Google Calendar UI. */
+  selected: boolean;
+};
 export type EventRef = { id: string; etag: string };
+
+type EventTimeRaw = { date?: string; dateTime?: string; timeZone?: string };
+/** The parts of a Calendar API `Event` that Orbit reads. */
+export type RawEvent = {
+  id: string;
+  etag?: string;
+  status?: "confirmed" | "tentative" | "cancelled";
+  summary?: string;
+  updated?: string;
+  htmlLink?: string;
+  start?: EventTimeRaw;
+  end?: EventTimeRaw;
+  recurrence?: string[];
+  recurringEventId?: string;
+  transparency?: "opaque" | "transparent";
+  extendedProperties?: { private?: Record<string, string> };
+};
+export type ChangesPage = { items: RawEvent[]; nextPageToken?: string; nextSyncToken?: string };
 
 /** What the sync service needs; the real one is REST, tests pass a fake. */
 export interface CalendarClient {
-  listCalendars(): Promise<CalendarSummary[]>;
+  /** Calendars with at least this access (default `writer`). */
+  listCalendars(minAccessRole?: "reader" | "writer"): Promise<CalendarSummary[]>;
+  /** Expanded (single) events overlapping [timeMin, timeMax). */
+  listEvents(calendarId: string, range: { timeMin: Date; timeMax: Date }): Promise<RawEvent[]>;
+  /**
+   * One page of changes for incremental sync. Without a sync token: everything (the last
+   * page carries the first token). Throws GoogleApiError 410 when the token has expired.
+   */
+  listChanges(calendarId: string, opts: { syncToken?: string | null; pageToken?: string }): Promise<ChangesPage>;
   createCalendar(summary: string): Promise<CalendarSummary>;
   insertEvent(calendarId: string, body: GcalEventBody): Promise<EventRef>;
   /** Throws GoogleApiError 404/410 when the event no longer exists. */
@@ -179,20 +212,56 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
     return json as T;
   }
   const cal = (id: string) => `/calendars/${encodeURIComponent(id)}`;
-  type RawCalendar = { id: string; summary: string; accessRole?: string; primary?: boolean };
+  type RawCalendar = {
+    id: string;
+    summary: string;
+    summaryOverride?: string;
+    accessRole?: string;
+    primary?: boolean;
+    selected?: boolean;
+  };
   const toSummary = (c: RawCalendar): CalendarSummary => ({
     id: c.id,
-    summary: c.summary,
+    summary: c.summaryOverride ?? c.summary,
     accessRole: c.accessRole ?? "owner",
     primary: Boolean(c.primary),
+    selected: Boolean(c.selected),
   });
 
   return {
-    async listCalendars() {
+    async listEvents(calendarId, range) {
+      const out: RawEvent[] = [];
+      let pageToken: string | undefined;
+      for (let page = 0; page < 4; page++) {
+        const qs = new URLSearchParams({
+          timeMin: range.timeMin.toISOString(),
+          timeMax: range.timeMax.toISOString(),
+          singleEvents: "true",
+          orderBy: "startTime",
+          maxResults: "250",
+          ...(pageToken ? { pageToken } : {}),
+        });
+        const res = await call<{ items?: RawEvent[]; nextPageToken?: string }>("GET", `${cal(calendarId)}/events?${qs}`);
+        out.push(...(res.items ?? []));
+        pageToken = res.nextPageToken;
+        if (!pageToken) break;
+      }
+      return out;
+    },
+    async listChanges(calendarId, opts) {
+      const qs = new URLSearchParams({
+        maxResults: "250",
+        ...(opts.syncToken ? { syncToken: opts.syncToken } : {}),
+        ...(opts.pageToken ? { pageToken: opts.pageToken } : {}),
+      });
+      const res = await call<ChangesPage & { items?: RawEvent[] }>("GET", `${cal(calendarId)}/events?${qs}`);
+      return { items: res.items ?? [], nextPageToken: res.nextPageToken, nextSyncToken: res.nextSyncToken };
+    },
+    async listCalendars(minAccessRole = "writer") {
       const out: CalendarSummary[] = [];
       let pageToken: string | undefined;
       do {
-        const qs = new URLSearchParams({ minAccessRole: "writer", ...(pageToken ? { pageToken } : {}) });
+        const qs = new URLSearchParams({ minAccessRole, ...(pageToken ? { pageToken } : {}) });
         const page = await call<{ items?: RawCalendar[]; nextPageToken?: string }>(
           "GET",
           `/users/me/calendarList?${qs}`,
@@ -204,7 +273,7 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
     },
     async createCalendar(summary) {
       const created = await call<RawCalendar>("POST", "/calendars", { summary, timeZone: "Asia/Kolkata" });
-      return toSummary({ ...created, accessRole: "owner" });
+      return toSummary({ ...created, accessRole: "owner", selected: true });
     },
     async insertEvent(calendarId, body) {
       const e = await call<EventRef>("POST", `${cal(calendarId)}/events`, body);
