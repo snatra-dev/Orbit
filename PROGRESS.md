@@ -1,21 +1,33 @@
 # Orbit — progress
 
-**Current state:** Phase 1 (Foundation) is coded and committed. It has **not** been run against a real database or real Google sign-in yet — that needs the user's manual steps in `docs/SETUP.md`.
-**Next phase:** 2 — Core tracker. Do not start it until the user says so. At the start of Phase 2, first ask whether sign-in worked and fix anything that didn't.
+**Current state:** Phase 2a (core tracker: items, quick add, Today + List, editing, undo) is committed. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 2b — Board, command palette, subtasks/tags/links editing, recurrence, mobile add button, first Playwright test. Do not start it until the user says so.
 
-Last updated: 2026-11-12
+Last updated: 2026-11-19
 
 ## Phase checklist
 
 - [x] **0. Plan** — `CLAUDE.md`, `docs/SCHEMA.md`, `docs/API.md`, `docs/REMINDERS.md`, this file. No app code.
 - [x] **1. Foundation** — scaffold Next.js 16 + Tailwind 4 + shadcn, Drizzle + first migration (auth tables, `areas`, `settings`), Better Auth with Google + allowlist, `requireUser()`, `proxy.ts`, app shell with design tokens (dark/light, fonts), seed areas, `.env.example`, Vitest set up.
-- [ ] **2. Core tracker** — `items`/`subtasks`/`tags`, service layer, horizon calc, List / Today / Board views, quick add (chrono-node), command palette, toasts with undo.
+- [x] **2a. Core tracker, part 1** — `items`/`subtasks`/`tags` schema, item service layer, horizon calc, quick add (chrono-node), Today + List views, edit sheet, complete/delete with undo toasts.
+- [ ] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE series + 8-week materialisation; pick the library), mobile floating add button, `?item=<id>` deep link, first Playwright smoke test.
 - [ ] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell.
 - [ ] **4. Google Calendar** — write `docs/GOOGLE_SETUP.md` first and walk the user through it; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, optional pull-sync, reconnect banner.
 - [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 2a — what exists now
+
+- Migration `0001_items.sql`: enums, `items` (all columns from SCHEMA.md, incl. reminder/gcal/recurrence fields not used yet), `subtasks`, `tags`, `item_tags`; RLS on all.
+- Pure logic with tests: `src/lib/time.ts` (IST local-date helpers), `src/lib/horizon.ts`, `src/lib/format.ts` (row date labels), `src/lib/quick-add/parse.ts`.
+- `src/server/services/items.ts`: create / update / setStatus / pinHorizon / delete (soft) / restore / getItem / listItems / getDashboard / quickAdd. Tested against PGlite (in-memory Postgres) with the real migrations.
+- `src/server/actions/items.ts`: thin server actions returning `{ ok, data | error }`.
+- UI: quick-add bar with live parse preview, Today (countdown cards, Overdue / Today / Next 7 days), List (group by horizon or area, area/status filters, search — all in the URL), item rows (tick to complete, menu: edit / move to horizon / delete), edit sheet, undo toasts (8 s).
+- Tests: 58 in total.
+
+Verified in the browser on a local in-memory Postgres with a test session (see CLAUDE.md → Commands): quick add with chips, all Today groups, countdowns, complete + Undo, delete + Undo, edit sheet save, List grouping/filter/search, phone layout, no console errors. Lint, typecheck, tests and production build green.
 
 ## Phase 1 — what exists now
 
@@ -30,6 +42,14 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 2a (details in `CLAUDE.md`)
+
+- Phase 2 split into 2a/2b (too big for one session).
+- Horizon: overdue/today → Today, 1–7 days → This week, 8–31 → This month, later → Long term, no date → "No date" group. A pin overrides.
+- All-day items store midnight IST of their date; quick add makes a date without a time all-day; a time range makes an event.
+- The edit sheet opens from client state, not `?item=` (deep link moved to 2b).
+- Service tests run on PGlite (dev dependency only).
 
 ## Decisions made in Phase 1 (details in `CLAUDE.md`)
 
@@ -50,7 +70,8 @@ Deliberately left for later: passkeys and the signed-in-devices list (Settings w
 
 1. ~~Git not installed~~ — resolved 2026-11-11: Git for Windows 2.56 installed via winget (`C:\Program Files\Git`), repo initialised on `main`, Phase 0 committed. No remote yet (GitHub comes in Phase 8).
 2. ~~Project inside OneDrive~~ — resolved 2026-11-11: copied to `C:\dev\orbit` (with Git history). Work only there; the old `OneDrive\Desktop\To-do list and event tracker claude code project` folder is a stale copy the user can delete.
-3. Sign-in and the database have not been exercised end to end (see "Not verified" above).
+3. Real Google sign-in and Supabase have still not been exercised (the user hasn't done `docs/SETUP.md` yet). App behaviour was verified on a local Postgres instead.
+5. GitHub: the user wants a private GitHub repo (they'll set it up later). GitHub stores the code; Vercel still hosts the app, since GitHub can't run a server app. The user was told; the plan is unchanged unless they say otherwise.
 4. `npm audit` reported 7 moderate advisories in lint tooling (`minimatch` under `typescript-eslint`); `npm audit fix` was run. Dev-only, not shipped.
 
 ## Open questions for the user (answers change Phase 1–4 details)
@@ -67,7 +88,7 @@ Still open:
 
 ## Manual steps for the user
 
-Now (to try Phase 1) — full click-by-click instructions are in `docs/SETUP.md`:
+Now (to try it with your own account) — full click-by-click instructions are in `docs/SETUP.md`:
 - [ ] Copy `.env.example` to `.env.local`.
 - [ ] Create the Supabase project (Mumbai), put the Transaction pooler URI in `DATABASE_URL`.
 - [ ] Create the Google Cloud project + OAuth client with the personal Gmail; add test users; fill `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.

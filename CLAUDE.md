@@ -58,6 +58,7 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
 - **Lazy singletons, not import-time side effects:** `env()`, `db()` and `auth()` are functions that build on first call. Lint, typecheck, tests and `next build` therefore work without `.env.local`. `getUser()` reads `headers()` *before* touching `auth()` so the build marks private routes dynamic instead of trying to prerender them.
 - **Auth helpers** (`src/server/auth.ts`): `getUser()` → user or null (request-cached); `requireUser()` throws `UnauthorizedError` (actions, route handlers, MCP tools); `requireUserOrRedirect()` for pages/layouts, redirecting to `/sign-in?error=signed_out`. `proxy.ts` lets `/sign-in?error=…` through even with a cookie, which is what prevents a redirect loop on a stale cookie.
 - **Passkeys are deferred** to the Settings work (with the devices list). Adding the plugin later is one small migration.
+- **Items (Phase 2a):** horizon thresholds and all-day rules live in `src/lib/horizon.ts` / `src/lib/quick-add/parse.ts` (all-day = midnight IST; a time range = event). `getDashboard`/`listItems` fetch open items and partition in JS — fine for one user. Server actions return `ActionResult` (`{ ok: true, data } | { ok: false, error }`) and call `revalidatePath("/", "layout")`. The edit sheet lives in `ItemSheetProvider` (app layout) and is opened with `useItemSheet().open(item)`.
 
 - **Better Auth instead of Auth.js.** Auth.js v5 is still beta (`5.0.0-beta.32`) and in maintenance mode under the Better Auth team; stable `next-auth` is v4. Better Auth is stable, and gives three brief requirements nearly for free: passkeys, a signed-in-devices list with revoke (DB sessions), and an `mcp()` plugin that makes the app an OAuth 2.1 authorization server for the MCP connector. *Verify the plugin APIs against better-auth.com docs at the start of Phases 1 and 6 — the MCP/OAuth-provider plugin was being reorganised across 1.7/1.8.*
 - **Allowlist enforced three times:** (a) in Better Auth's user-creation/sign-in hook (reject non-`ALLOWED_EMAILS`), (b) `proxy.ts` as a cheap optimistic redirect only, (c) `requireUser()` called at the top of every server action, route handler and MCP tool — it re-checks the session **and** the allowlist. Never rely on `proxy.ts` alone (there was a proxy-bypass advisory in Next <16.2.6).
@@ -116,6 +117,7 @@ docs/
 
 - The app name comes from `APP_NAME` in `src/lib/config.ts` — never hard-code "Orbit" in UI text.
 - Area colours are token names (`blue`, `violet`, … → `--area-*` in `globals.css`); area icons are lucide names listed in `src/components/area-icon.tsx`. Add new choices in both places.
+- Forms use native `<select>`/date/time inputs (good on Android, no empty-value problems with Radix Select).
 - shadcn style is `radix-nova`; generated components import `cn` from the `cn` package. Theme switching uses `next-themes` (class on `<html>`, stored per device).
 - TypeScript strict, no `any`. Zod schemas in `src/lib/validation/` are the single source for input types (`z.infer`).
 - Server Components by default; `"use client"` only where there is interactivity. Mutations via server actions; route handlers only for external callers (cron, webhooks, OAuth callbacks, MCP, service worker).
@@ -143,6 +145,10 @@ npm run db:seed      # seed default areas + settings row (idempotent)
 
 Regenerating the Better Auth tables (only when auth plugins change): the CLI can't load `src/server/auth.ts` (it imports `server-only`), so write a throwaway config in the repo root that repeats the plugin list with dummy secrets and `drizzleAdapter({} as never, { provider: "pg" })`, then run `npx auth@<installed version> generate --config <file> --output src/server/db/auth-schema.ts -y`, delete the throwaway file, re-add `.enableRLS()` to every table (a unit test fails if one is missing) and run `npm run db:generate`.
 
+Service tests use PGlite: `tests/helpers/db.ts` runs the real migrations into an in-memory Postgres and installs it as `db()` (via `globalThis.__orbitDb`).
+
+Checking the UI without Supabase/Google (how Phase 2a was verified): run `@electric-sql/pglite-socket` from a scratch folder **in memory** (on-disk mode hung on Windows) on port 5433; `drizzle-kit migrate` + seed against it; insert a `user` + `session` row; set cookie `better-auth.session_token=<token>.<base64 HMAC-SHA256(token, BETTER_AUTH_SECRET)>` (URL-encoded); run `next dev -p 3001` with dummy env vars. pglite-socket breaks with several concurrent connections ("unnamed prepared statement does not exist"), so temporarily set `max: 1` in `src/server/db/index.ts` and revert it afterwards. `TaskStop` can leave `next dev` running; free the port before restarting.
+
 Standalone scripts that import server code (like the seed) run with `tsx --conditions=react-server` so `server-only` resolves to its no-op build. Vitest aliases `server-only` to `tests/server-only.ts` for the same reason.
 
 ## Environment variables (final list; `.env.example` created in Phase 1)
@@ -166,6 +172,8 @@ Standalone scripts that import server code (like the seed) run with `tsx --condi
 - npm 11 blocks dependency install scripts by default (warnings about `esbuild` postinstall are harmless here). `@types/node` must be ≥ 22 for Vitest 5.
 - Zod 4: use top-level `z.url()` / `z.email()`.
 - Bash heredocs with many files have failed on this machine with quoting errors — write files with the Write tool instead.
+- `next-themes` 0.4 + React 19: pass `scriptProps={{ type: typeof window === "undefined" ? "text/javascript" : "text/plain" }}` or React logs a script-tag error.
+- `chrono-node` 2.10: use `chrono.en.GB` (day-first) with `{ instant, timezone: 330 }` and `forwardDate: true`.
 - `better-auth` `1.7.x` stable. Passkey may live in `@better-auth/passkey`; MCP in `better-auth/plugins` (`mcp()`) or `@better-auth/oauth-provider` — check docs for the installed version; don't register both.
 - MCP: `@modelcontextprotocol/sdk` 1.x is the old monolith. Use `mcp-handler` ≥ 2 with `@modelcontextprotocol/server` v2 (2026-07-28 spec, stateless; create the server inside the request handler). Requires Zod ≥ 4.2.
 - Claude connector auth reference: https://claude.com/docs/connectors/building/authentication

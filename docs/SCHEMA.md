@@ -23,7 +23,7 @@ The app is single-user, so there is no `user_id` on domain tables. (If that ever
 
 Phase 1 created `user`, `session` (token, expires_at, ip_address, user_agent → the "signed-in devices" list), `account`, `verification` in `src/server/db/auth-schema.ts` (uuid ids; `timestamp` without time zone, as the CLI emits). Still to come: `passkey` (with the devices list in Settings), plus the OAuth tables the MCP plugin needs (clients, access/refresh tokens, consents — names depend on the plugin version).
 
-## Phase 1–2: core
+## Phase 1–2: core (all tables below exist as of Phase 2a; the gcal/reminder/recurrence columns on `items` aren't used yet)
 
 ### `areas`
 | Column | Type | Notes |

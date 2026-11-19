@@ -1,13 +1,20 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
+  date,
+  index,
   integer,
   jsonb,
+  pgEnum,
   pgTable,
+  primaryKey,
+  smallint,
   text,
   time,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -83,4 +90,103 @@ export const settings = pgTable(
     ...timestamps,
   },
   (t) => [check("settings_single_row", sql`${t.id} = 1`)],
+).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Phase 2: items, subtasks, tags
+// ---------------------------------------------------------------------------
+
+export const itemType = pgEnum("item_type", ["task", "event"]);
+export const itemStatus = pgEnum("item_status", ["todo", "in_progress", "done", "dropped"]);
+export const horizon = pgEnum("horizon", ["today", "week", "month", "long"]);
+export const itemSource = pgEnum("item_source", ["manual", "claude", "gmail"]);
+export const reminderMode = pgEnum("reminder_mode", ["auto", "custom", "daily_from", "off"]);
+export const syncStatus = pgEnum("sync_status", ["none", "synced", "pending", "error"]);
+
+export type ItemLink = { url: string; label?: string };
+export type ReminderConfig = { daysBefore: number[] } | { from: number };
+
+export const items = pgTable(
+  "items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: itemType("type").notNull(),
+    title: text("title").notNull(),
+    notes: text("notes"),
+    status: itemStatus("status").notNull().default("todo"),
+    priority: smallint("priority").notNull().default(2),
+    areaId: uuid("area_id").references(() => areas.id, { onDelete: "set null" }),
+    /** Task deadline. For all-day items: midnight IST of that date. */
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    startAt: timestamp("start_at", { withTimezone: true }),
+    endAt: timestamp("end_at", { withTimezone: true }),
+    allDay: boolean("all_day").notNull().default(false),
+    horizonPin: horizon("horizon_pin"),
+    links: jsonb("links").$type<ItemLink[]>().notNull().default([]),
+    source: itemSource("source").notNull().default("manual"),
+    sourceRef: text("source_ref"),
+    rrule: text("rrule"),
+    seriesId: uuid("series_id").references((): AnyPgColumn => items.id, { onDelete: "cascade" }),
+    occurrenceOn: date("occurrence_on"),
+    reminderMode: reminderMode("reminder_mode").notNull().default("auto"),
+    reminderConfig: jsonb("reminder_config").$type<ReminderConfig>(),
+    /** Local (IST) date the reminder spacing counts from; reset when the deadline changes. */
+    reminderAnchorOn: date("reminder_anchor_on").notNull(),
+    snoozedUntil: date("snoozed_until"),
+    gcalEventId: text("gcal_event_id"),
+    gcalEtag: text("gcal_etag"),
+    gcalSyncStatus: syncStatus("gcal_sync_status").notNull().default("none"),
+    gcalSyncedAt: timestamp("gcal_synced_at", { withTimezone: true }),
+    gcalError: text("gcal_error"),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    /** Soft delete (undo); purged after 30 days by the daily tick. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    index("items_status_due_idx").on(t.status, t.dueAt),
+    index("items_area_idx").on(t.areaId),
+    index("items_start_idx").on(t.startAt),
+    index("items_gcal_event_idx").on(t.gcalEventId),
+    uniqueIndex("items_series_occurrence_idx").on(t.seriesId, t.occurrenceOn),
+    index("items_live_idx").on(t.dueAt).where(sql`${t.deletedAt} is null`),
+    check("items_priority_range", sql`${t.priority} between 1 and 3`),
+    check("items_event_has_start", sql`${t.type} <> 'event' or ${t.startAt} is not null`),
+    check("items_end_after_start", sql`${t.endAt} is null or ${t.endAt} >= ${t.startAt}`),
+  ],
+).enableRLS();
+
+export const subtasks = pgTable(
+  "subtasks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    done: boolean("done").notNull().default(false),
+    sortOrder: integer("sort_order").notNull(),
+    ...timestamps,
+  },
+  (t) => [index("subtasks_item_idx").on(t.itemId)],
+).enableRLS();
+
+export const tags = pgTable("tags", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull().unique(),
+  ...timestamps,
+}).enableRLS();
+
+export const itemTags = pgTable(
+  "item_tags",
+  {
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    tagId: uuid("tag_id")
+      .notNull()
+      .references(() => tags.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [primaryKey({ columns: [t.itemId, t.tagId] }), index("item_tags_tag_idx").on(t.tagId)],
 ).enableRLS();

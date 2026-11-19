@@ -21,7 +21,7 @@ Every one of them starts with `requireUser()` (session + allowlist), except wher
 | `/settings` | Areas, reminders, channels, Google, Gmail filters, MCP, devices, appearance |
 | `/offline` | PWA offline shell |
 
-Item detail opens as a sheet/modal over the current view (`?item=<id>`), not a separate page.
+Item detail opens as a sheet over the current view, not a separate page. (Phase 2a opens it from client state; the `?item=<id>` deep link comes in 2b.)
 
 ## Route handlers
 
@@ -42,7 +42,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 
 ## Server actions (by service)
 
-- **items** — `createItem`, `updateItem`, `setStatus`, `completeItem`, `deleteItem`, `restoreItem` (undo), `pinHorizon`, `snoozeItem`, `quickAdd(text)`, subtask add/toggle/reorder/delete
+- **items** (built in 2a, `src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `updateItem`), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo). Still to come: `snoozeItem` (Phase 5), subtask add/toggle/reorder/delete (2b)
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
 - **reminders** — `setItemReminders`, `previewSchedule`, `updateReminderSettings`, `sendTestNotification(channel)`
 - **calendar** — `disconnectGoogle(purpose)`, `chooseCalendar`, `syncNow`, `togglePopups`
