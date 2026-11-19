@@ -3,11 +3,12 @@ import { and, asc, eq, gte, ilike, inArray, isNotNull, isNull, or, sql } from "d
 import type { z } from "zod";
 import { anchorDate, effectiveHorizon, type Horizon } from "@/lib/horizon";
 import { parseQuickAdd } from "@/lib/quick-add/parse";
-import { daysBetween, localDateOf, startOfLocalDate } from "@/lib/time";
+import { addLocalDays, daysBetween, localDateOf, startOfLocalDate, type LocalDate } from "@/lib/time";
 import {
   createItemSchema,
   pinHorizonSchema,
   setStatusSchema,
+  snoozeSchema,
   updateItemSchema,
   type CreateItemInput,
   type UpdateItemInput,
@@ -428,4 +429,49 @@ export async function searchItems(query: string, ctx: Pick<ServiceContext, "now"
       return true;
     })
     .slice(0, limit);
+}
+
+/**
+ * Everything dated within [from, to] (IST dates, inclusive), any status, for the
+ * calendar. Events that start before `from` but run into it are included.
+ */
+export async function listItemsInRange(
+  range: { from: LocalDate; to: LocalDate },
+  ctx: Pick<ServiceContext, "now">,
+): Promise<ItemView[]> {
+  const start = startOfLocalDate(range.from);
+  const end = startOfLocalDate(addLocalDays(range.to, 1));
+  const anchor = sql`coalesce(${items.dueAt}, ${items.startAt})`;
+  const rows = await selectItems()
+    .where(
+      and(
+        isNull(items.deletedAt),
+        isNull(items.rrule),
+        sql`${anchor} < ${end.toISOString()}::timestamptz`,
+        sql`coalesce(${items.endAt}, ${anchor}) >= ${start.toISOString()}::timestamptz`,
+      ),
+    )
+    .orderBy(...defaultOrder);
+  return hydrate(rows, ctx.now);
+}
+
+/**
+ * Snooze: no reminders until `until` (an IST date; default tomorrow). `null` or a date that
+ * is not in the future clears it.
+ * The reminder run (Phase 5) skips items whose snoozed_until is after today.
+ */
+export async function snoozeItem(
+  input: { id: string; until?: LocalDate | null },
+  ctx: ServiceContext,
+): Promise<ItemView> {
+  const { id, until } = parse(snoozeSchema, input);
+  const row = await getLiveRow(id);
+  if (row.status === "done" || row.status === "dropped") {
+    throw new ValidationError("Finished items have no reminders to snooze");
+  }
+  const date = until === undefined ? addLocalDays(localDateOf(ctx.now), 1) : until;
+  // A date that has already arrived means "not snoozed" (e.g. undoing back to an old snooze).
+  const snoozedUntil = date !== null && date > localDateOf(ctx.now) ? date : null;
+  await db().update(items).set({ snoozedUntil }).where(eq(items.id, id));
+  return getItem(id, ctx);
 }

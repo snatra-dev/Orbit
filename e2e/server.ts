@@ -40,7 +40,10 @@ async function main() {
   await socket.start();
   console.log(`[e2e] Postgres (PGlite, in memory) on 127.0.0.1:${E2E_DB_PORT}`);
 
-  const next = spawn("npx", ["next", "dev", "-p", String(E2E_PORT)], {
+  // E2E_PROD=1 serves an existing production build (`npm run build` first), e.g. to check
+  // the service worker, which only registers in production.
+  const mode = process.env.E2E_PROD === "1" ? "start" : "dev";
+  const next = spawn("npx", ["next", mode, "-p", String(E2E_PORT)], {
     cwd: root,
     env: { ...process.env, ...E2E_ENV, NEXT_TELEMETRY_DISABLED: "1" },
     stdio: "inherit",

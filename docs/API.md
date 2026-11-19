@@ -16,7 +16,7 @@ Every one of them starts with `requireUser()` (session + allowlist), except wher
 | `/today` | Dashboard: overdue, due today, next 7 days, countdowns, quick add. `/` redirects here |
 | `/list` | Grouped by horizon or area; filters, search, sort (state in URL params) |
 | `/board` | Kanban by horizon (drag = pin) or by status |
-| `/calendar` | Month / week |
+| `/calendar` | Month / week (`?view=month|week&date=YYYY-MM-DD`) |
 | `/inbox` | Review inbox for Gmail candidates |
 | `/settings` | Areas, reminders, channels, Google, Gmail filters, MCP, devices, appearance |
 | `/offline` | PWA offline shell |
@@ -42,7 +42,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 
 ## Server actions (by service)
 
-- **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. Still to come: `snoozeItem` (Phase 5)
+- **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. `snoozeItemAction(id, until?)` (Phase 3; default tomorrow, `null` clears). **areas** (`src/server/actions/areas.ts`) — `createAreaAction`, `updateAreaAction` (name/#tag/colour/icon), `moveAreaAction`, `archiveAreaAction`, `restoreAreaAction`
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
 - **reminders** — `setItemReminders`, `previewSchedule`, `updateReminderSettings`, `sendTestNotification(channel)`
 - **calendar** — `disconnectGoogle(purpose)`, `chooseCalendar`, `syncNow`, `togglePopups`

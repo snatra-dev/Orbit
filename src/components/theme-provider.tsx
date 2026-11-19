@@ -1,9 +1,10 @@
 "use client";
 
+import { MotionConfig } from "motion/react";
 import { ThemeProvider as NextThemesProvider } from "next-themes";
 import type { ReactNode } from "react";
 
-/** Dark first; the choice is remembered per device. */
+/** Dark first; the choice is remembered per device. Motion follows the OS reduced-motion setting. */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
     <NextThemesProvider
@@ -16,7 +17,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       // from Next's "preventing flash before hydration" guide.
       scriptProps={{ type: typeof window === "undefined" ? "text/javascript" : "text/plain" }}
     >
-      {children}
+      <MotionConfig reducedMotion="user">{children}</MotionConfig>
     </NextThemesProvider>
   );
 }

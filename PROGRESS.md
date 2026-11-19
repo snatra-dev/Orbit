@@ -1,9 +1,9 @@
 # Orbit — progress
 
-**Current state:** Phase 2 (core tracker) is complete and committed: 2a (items, quick add, Today + List, editing, undo) and 2b (Board, command palette + shortcuts, checklist, links, repeating items, phone add button, `?item=` links, Playwright smoke tests). Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 3 — Design polish (Calendar view, motion, skeletons, swipe gestures, PWA). Do not start it until the user says so.
+**Current state:** Phases 1–3 are complete and committed. Phase 3 added the Calendar (month/week), motion, loading skeletons, swipe to complete/snooze on phones, area editing in Settings, and the PWA (manifest, icons, service worker with offline page, install button). Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 4 — Google Calendar. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach. Phase 4 needs the user's Google Cloud setup to test for real; write `docs/GOOGLE_SETUP.md` first and build/test against mocks until they've done it.
 
-Last updated: 2026-11-19
+Last updated: 2026-11-20
 
 ## Phase checklist
 
@@ -11,12 +11,26 @@ Last updated: 2026-11-19
 - [x] **1. Foundation** — scaffold Next.js 16 + Tailwind 4 + shadcn, Drizzle + first migration (auth tables, `areas`, `settings`), Better Auth with Google + allowlist, `requireUser()`, `proxy.ts`, app shell with design tokens (dark/light, fonts), seed areas, `.env.example`, Vitest set up.
 - [x] **2a. Core tracker, part 1** — `items`/`subtasks`/`tags` schema, item service layer, horizon calc, quick add (chrono-node), Today + List views, edit sheet, complete/delete with undo toasts.
 - [x] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE subset + 8-week materialisation), mobile floating add button, `?item=<id>` deep link, Playwright smoke tests.
-- [ ] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell.
+- [x] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell. Also: area management in Settings (missed in Phase 2).
 - [ ] **4. Google Calendar** — write `docs/GOOGLE_SETUP.md` first and walk the user through it; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, optional pull-sync, reconnect banner.
 - [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 3 — what exists now
+
+- Calendar (`/calendar?view=month|week&date=YYYY-MM-DD`): Monday-first month grid (desktop: up to 3 pills per day + "+N more"; phone: colour dots, tap a day to list it below), week view (desktop: 7 columns; phone: day-by-day agenda), prev/next/Today. Multi-day events span their days. Pure grid logic in `src/lib/calendar.ts`; `listItemsInRange` in the items service (any status, events running into the range included).
+- Motion (`motion` 14): rows animate in/out and the tick pops; pages fade in (CSS, `(app)/template.tsx`); everything respects reduced motion (`MotionConfig reducedMotion="user"` + the CSS rule).
+- Loading skeletons for Today, List, Board, Calendar (`loading.tsx` + `src/components/skeletons.tsx`).
+- Phone gestures: swipe a row right = complete (again = reopen), left = snooze reminders until tomorrow (with Undo). Desktop has "Snooze until tomorrow" in the row menu. `snoozeItem` service; rows show "Snoozed till <day>". Reminders honour it from Phase 5.
+- Settings → Areas: rename, change the #tag, colour + icon picker, reorder, archive/restore, add (`src/server/services/areas.ts`, `src/lib/areas.ts`).
+- PWA: `src/app/manifest.ts`, icons in `public/icons` (from `scripts/generate-icons.mjs`), `public/sw.js` (network-only pages with `/offline` fallback, cache-first hashed assets, no data cached), registered in production only, public `/offline` page, Settings → Install (Chrome prompt / iOS instructions).
+- Quick add now clears at once and accepts several entries back to back (it used to ignore Enter while the previous add was still saving).
+- Tailwind moved from the `@tailwindcss/turbopack` loader to `@tailwindcss/postcss` (the loader didn't regenerate CSS in dev for new classes).
+- Tests: 100 unit/service + 9 Playwright (all pass twice in a row with `--repeat-each=2`).
+
+Verified: Calendar month/week/navigation/opening items in the browser pane and headless screenshots (desktop + phone, dark); swipe with real touch input (Playwright via the DevTools protocol); service worker registers in a production build and serves the offline page when the network is cut; area add/rename/#tag in quick add. Lint, typecheck, unit tests, Playwright and production build green.
 
 ## Phase 2b — what exists now
 
@@ -55,6 +69,13 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 3 (details in `CLAUDE.md`)
+
+- Week view is time-ordered lists per day, not an hourly grid: tasks are points in time, events are few; a grid would be mostly empty space. Revisit if Google Calendar events (Phase 4) make days crowded.
+- Hand-written service worker instead of Serwist: it only needs an offline fallback now and push handlers in Phase 5; no build plugin needed. No page data is cached (private, changes often).
+- Swipe left = snooze (reminders), not "postpone the deadline" — the brief's "snooze" is about reminders.
+- Archiving an area hides it but keeps it on its items; there is no hard delete.
 
 ## Decisions made in Phase 2b (details in `CLAUDE.md`)
 

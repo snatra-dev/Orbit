@@ -103,3 +103,8 @@ export async function deleteSubtaskAction(id: string) {
 export async function moveSubtaskAction(id: string, direction: "up" | "down") {
   return run((ctx) => subtasksService.moveSubtask({ id, direction }, ctx));
 }
+
+/** Snooze reminders until tomorrow (default) or a date; `null` un-snoozes (undo). */
+export async function snoozeItemAction(id: string, until?: string | null) {
+  return run(async (ctx) => summary(await itemsService.snoozeItem({ id, until }, ctx)));
+}

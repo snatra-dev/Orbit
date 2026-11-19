@@ -10,6 +10,9 @@ export function proxy(request: NextRequest) {
   const hasSession = Boolean(getSessionCookie(request));
   const { pathname, searchParams } = request.nextUrl;
 
+  // Public: the offline fallback page the service worker caches.
+  if (pathname === "/offline") return NextResponse.next();
+
   if (pathname === "/sign-in") {
     // `?error=` is how a page says "your cookie is stale/rejected" — don't bounce back
     // to /today in that case or the two would redirect to each other forever.
@@ -25,5 +28,6 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Everything except API routes (they authenticate themselves), Next internals and static files.
-  matcher: ["/((?!api|_next/static|_next/image|.*\\.(?:svg|png|ico|webmanifest|txt)$).*)"],
+  // (incl. the service worker /sw.js and /manifest.webmanifest).
+  matcher: ["/((?!api|_next/static|_next/image|.*\\.(?:svg|png|ico|webmanifest|txt|js)$).*)"],
 };

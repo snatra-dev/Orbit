@@ -1,44 +1,49 @@
 import {
+  BookOpen,
   Briefcase,
+  Camera,
   ClipboardList,
+  Code,
+  Dumbbell,
+  FlaskConical,
   Folder,
+  Globe,
   GraduationCap,
+  Heart,
+  Music,
   PartyPopper,
   PenTool,
   Rocket,
   Trophy,
   Users,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
+import { AREA_COLORS, type AREA_ICON_NAMES } from "@/lib/areas";
 
-/**
- * Icons an area can use, keyed by the lucide name stored in `areas.icon`.
- * An explicit map keeps the bundle small; Settings (Phase 2) offers these as choices.
- */
-export const AREA_ICONS: Record<string, LucideIcon> = {
+/** The components for AREA_ICON_NAMES (src/lib/areas.ts). An explicit map keeps the bundle small. */
+export const AREA_ICONS: Record<(typeof AREA_ICON_NAMES)[number], LucideIcon> = {
   "graduation-cap": GraduationCap,
+  "book-open": BookOpen,
+  "flask-conical": FlaskConical,
+  code: Code,
   users: Users,
   briefcase: Briefcase,
   trophy: Trophy,
   "party-popper": PartyPopper,
   rocket: Rocket,
   "pen-tool": PenTool,
+  camera: Camera,
+  music: Music,
+  dumbbell: Dumbbell,
+  heart: Heart,
+  wallet: Wallet,
+  globe: Globe,
   "clipboard-list": ClipboardList,
   folder: Folder,
 };
 
-export const AREA_COLORS = [
-  "blue",
-  "violet",
-  "teal",
-  "orange",
-  "pink",
-  "amber",
-  "cyan",
-  "slate",
-  "green",
-  "red",
-] as const;
+export { AREA_COLORS };
 
 /** `areas.color` is a token name or, later, a custom hex value. */
 export function areaColorValue(color: string): string {
@@ -54,6 +59,6 @@ export function AreaIcon({
   color: string;
   className?: string;
 }) {
-  const Icon = AREA_ICONS[icon] ?? Folder;
+  const Icon = AREA_ICONS[icon as keyof typeof AREA_ICONS] ?? Folder;
   return <Icon aria-hidden className={className} style={{ color: areaColorValue(color) }} />;
 }

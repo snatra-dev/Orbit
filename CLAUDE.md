@@ -12,8 +12,8 @@ The full product brief is `claude-code-prompt-tracker.md` (the source of truth f
 
 ## Working rules (from the brief — non-negotiable)
 
-1. Work in phases. **Never start the next phase without the user's go-ahead.**
-2. End of every phase: lint + typecheck + tests green → `git commit` → update `PROGRESS.md` → short summary + list of manual steps for the user → stop.
+1. Work in phases. **Standing go-ahead (user, 2026-11-19):** carry on into the next phase without asking. Still stop and ask before publishing anything where other people can reach it (deploying to Vercel or any public URL, public repos, shared links), and when a phase needs the user to act (account setup, secrets).
+2. End of every phase: lint + typecheck + tests green → `git commit` → update `PROGRESS.md` → short summary + list of manual steps for the user → continue with the next phase (see rule 1).
 3. Keep this file current. Another model must be able to continue from `CLAUDE.md` + `PROGRESS.md` alone.
 4. Split a phase (4a/4b) if it won't fit one session, and say so.
 5. No over-engineering, free tiers only, boring libraries. **Check current docs** for Google APIs, MCP, Next.js, Better Auth, web push — these moved a lot in 2026 (see "Version notes").
@@ -31,7 +31,7 @@ The full product brief is `claude-code-prompt-tracker.md` (the source of truth f
 | Validation | Zod 4 everywhere (forms, actions, routes, MCP tool inputs) | |
 | Dates | `chrono-node` for NL parsing, `date-fns` + `@date-fns/tz` | Store UTC, display/parse in `Asia/Kolkata` |
 | Google | `googleapis` (Calendar, Gmail) | Separate OAuth connect flow from sign-in |
-| Push | `web-push` (VAPID) + service worker via Serwist | |
+| Push | `web-push` (VAPID) + hand-written service worker `public/sw.js` | Serwist dropped in Phase 3 (not needed) |
 | MCP | `mcp-handler` 2.x + `@modelcontextprotocol/server` v2 | Stateless Streamable HTTP at `/api/mcp` |
 | LLM (optional) | `@anthropic-ai/sdk`, Haiku-class model, structured output | Behind `GMAIL_LLM_EXTRACTOR=1`, daily cap |
 | Email | Gmail API `gmail.send` (digest + optional reminder email) | No Resend unless Gmail send is blocked |
@@ -59,6 +59,7 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
 - **Auth helpers** (`src/server/auth.ts`): `getUser()` → user or null (request-cached); `requireUser()` throws `UnauthorizedError` (actions, route handlers, MCP tools); `requireUserOrRedirect()` for pages/layouts, redirecting to `/sign-in?error=signed_out`. `proxy.ts` lets `/sign-in?error=…` through even with a cookie, which is what prevents a redirect loop on a stale cookie.
 - **Passkeys are deferred** to the Settings work (with the devices list). Adding the plugin later is one small migration.
 - **Items (Phase 2a):** horizon thresholds and all-day rules live in `src/lib/horizon.ts` / `src/lib/quick-add/parse.ts` (all-day = midnight IST; a time range = event). `getDashboard`/`listItems` fetch open items and partition in JS — fine for one user. Server actions return `ActionResult` (`{ ok: true, data } | { ok: false, error }`) and call `revalidatePath("/", "layout")`. The edit sheet lives in `ItemSheetProvider` (app layout) and is opened with `useItemSheet().open(item)` or `.openById(id)`; it mirrors the open item into `?item=<id>` with `window.history.replaceState(null, …)` — the state **must be `null`**, otherwise Next ignores the change and drops the param on the next refresh.
+- **Calendar / PWA (Phase 3):** calendar grids are pure functions on IST dates (`src/lib/calendar.ts`, Monday-first); the page reads `?view=&date=`. The service worker is registered only in production (`NEXT_PUBLIC_SW_IN_DEV=1` to try it in dev); `proxy.ts` lets `/offline` and `*.js` through without a session. Check the SW with `npm run build` then `E2E_PROD=1 npx tsx e2e/server.ts`. Swipe gestures are enabled only for `(pointer: coarse)`.
 - **Board / palette (Phase 2b):** Board uses `@dnd-kit/core` (Mouse + Touch long-press + Keyboard sensors; pass `id={useId()}` to `DndContext` or hydration warns). The command palette (`CommandPaletteProvider`, app layout) owns the global shortcuts (Ctrl/⌘+K, N, G+key, ?), ignored while typing or when any dialog is open. It runs cmdk with `shouldFilter={false}` and a controlled selection that resets to the first row whenever rows change; row order decides what Enter does (matching items → a view whose name you typed → Add).
 
 - **Better Auth instead of Auth.js.** Auth.js v5 is still beta (`5.0.0-beta.32`) and in maintenance mode under the Better Auth team; stable `next-auth` is v4. Better Auth is stable, and gives three brief requirements nearly for free: passkeys, a signed-in-devices list with revoke (DB sessions), and an `mcp()` plugin that makes the app an OAuth 2.1 authorization server for the MCP connector. *Verify the plugin APIs against better-auth.com docs at the start of Phases 1 and 6 — the MCP/OAuth-provider plugin was being reorganised across 1.7/1.8.*
@@ -95,7 +96,7 @@ src/
       google/{connect,callback}/    integrations OAuth
       push/{subscribe,action}/      web push
       telegram/webhook/
-    manifest.ts  sw.ts              PWA
+    manifest.ts  offline/           PWA (service worker is public/sw.js; icons public/icons via scripts/generate-icons.mjs)
   components/
     ui/                             shadcn primitives (don't hand-edit much)
     items/  views/  quick-add/  settings/  inbox/
@@ -117,7 +118,7 @@ docs/
 ## Conventions
 
 - The app name comes from `APP_NAME` in `src/lib/config.ts` — never hard-code "Orbit" in UI text.
-- Area colours are token names (`blue`, `violet`, … → `--area-*` in `globals.css`); area icons are lucide names listed in `src/components/area-icon.tsx`. Add new choices in both places.
+- Area colours are token names (`blue`, `violet`, … → `--area-*` in `globals.css`); area icons are lucide names. Both lists live in `src/lib/areas.ts` (validation) and icons map to components in `src/components/area-icon.tsx`. Add new choices in both places.
 - Forms use native `<select>`/date/time inputs (good on Android, no empty-value problems with Radix Select).
 - Unused parameters/vars are prefixed `_` (ESLint is configured to allow that), e.g. services that don't need `ctx` yet.
 - shadcn style is `radix-nova`; generated components import `cn` from the `cn` package. Theme switching uses `next-themes` (class on `<html>`, stored per device).
@@ -172,7 +173,8 @@ Standalone scripts that import server code (like the seed) run with `tsx --condi
 ## Version notes / gotchas (verified 2026-11-11)
 
 - Next.js `16.4.x`: `middleware.ts` → `proxy.ts` (root or `src/`), Node runtime. Stay ≥ 16.2.6. Its docs ship in `node_modules/next/dist/docs/` — read the relevant guide before using an unfamiliar API (see `AGENTS.md`, which `next dev` maintains).
-- Tailwind 4 is wired through the `@tailwindcss/turbopack` loader in `next.config.ts` (no PostCSS config). Tokens live in `src/app/globals.css` (`@theme inline` + `:root` / `.dark`).
+- Tailwind 4 runs through `@tailwindcss/postcss` (`postcss.config.mjs`), as in the Next docs. (Phase 1 used the `@tailwindcss/turbopack` loader; in dev it never regenerated CSS for new classes — only `next build` did — so it was replaced in Phase 3.) Tokens live in `src/app/globals.css` (`@theme inline` + `:root` / `.dark`).
+- `motion` 14 (`motion/react`). React reveals streamed Suspense content on an animation frame, so a **hidden** browser tab/pane stays on the loading skeleton; that's the environment, not a bug. Don't put `initial={{ opacity: 0 }}` on whole pages (content would be invisible before JS) — the page transition is CSS (`(app)/template.tsx`).
 - npm 11 blocks dependency install scripts by default (warnings about `esbuild` postinstall are harmless here). `@types/node` must be ≥ 22 for Vitest 5.
 - Zod 4: use top-level `z.url()` / `z.email()`.
 - Bash heredocs with many files have failed on this machine with quoting errors — write files with the Write tool instead.

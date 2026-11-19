@@ -178,3 +178,33 @@ describe("getDashboard", () => {
     expect(d.doneToday).toBe(1);
   });
 });
+
+describe("listItemsInRange", () => {
+  it("returns items dated in the range (any status) plus events running into it", async () => {
+    const { listItemsInRange } = await import("@/server/services/items");
+    await createItem({ type: "task", title: "In", dueAt: ist("2026-11-20T23:59") }, ctx);
+    const done = await createItem({ type: "task", title: "Done in", dueAt: ist("2026-11-22T10:00") }, ctx);
+    await setStatus({ id: done.id, status: "done" }, ctx);
+    await createItem({ type: "task", title: "After", dueAt: ist("2026-11-23T00:00") }, ctx);
+    await createItem({ type: "task", title: "Undated" }, ctx);
+    await createItem(
+      { type: "event", title: "Fest", allDay: true, startAt: ist("2026-11-14T00:00"), endAt: ist("2026-11-16T00:00") },
+      ctx,
+    );
+    const found = await listItemsInRange({ from: "2026-11-16", to: "2026-11-22" }, ctx);
+    expect(found.map((i) => i.title).sort()).toEqual(["Done in", "Fest", "In"]);
+  });
+});
+
+describe("snoozeItem", () => {
+  it("snoozes until tomorrow by default, clears with null, refuses finished items", async () => {
+    const { snoozeItem } = await import("@/server/services/items");
+    const item = await createItem({ type: "task", title: "Snooze me", dueAt: ist("2026-11-25T10:00") }, ctx);
+    expect((await snoozeItem({ id: item.id }, ctx)).snoozedUntil).toBe("2026-11-20");
+    expect((await snoozeItem({ id: item.id, until: "2026-11-23" }, ctx)).snoozedUntil).toBe("2026-11-23");
+    expect((await snoozeItem({ id: item.id, until: null }, ctx)).snoozedUntil).toBeNull();
+    expect((await snoozeItem({ id: item.id, until: "2026-11-19" }, ctx)).snoozedUntil).toBeNull();
+    await setStatus({ id: item.id, status: "done" }, ctx);
+    await expect(snoozeItem({ id: item.id }, ctx)).rejects.toThrow(ValidationError);
+  });
+});

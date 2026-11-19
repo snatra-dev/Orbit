@@ -19,3 +19,6 @@ export const test = base.extend({
 });
 
 export { expect };
+
+/** A short random suffix so repeated runs against the same database don't collide. */
+export const tag = () => Math.random().toString(36).slice(2, 6);

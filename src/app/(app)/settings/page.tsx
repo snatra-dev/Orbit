@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { AreaIcon } from "@/components/area-icon";
 import { Page } from "@/components/page";
+import { InstallAppButton } from "@/components/pwa/install-button";
+import { AreasEditor } from "@/components/settings/areas-editor";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { requireUserOrRedirect } from "@/server/auth";
-import { listAreas } from "@/server/services/areas";
+import { listArchivedAreas, listAreas } from "@/server/services/areas";
 import { SignOutButton } from "./sign-out-button";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -27,9 +28,17 @@ function Section({
   );
 }
 
+const pick = ({ id, name, slug, color, icon }: { id: string; name: string; slug: string; color: string; icon: string }) => ({
+  id,
+  name,
+  slug,
+  color,
+  icon,
+});
+
 export default async function SettingsPage() {
   const user = await requireUserOrRedirect();
-  const areas = await listAreas();
+  const [areas, archived] = await Promise.all([listAreas(), listArchivedAreas()]);
 
   return (
     <Page title="Settings">
@@ -38,21 +47,15 @@ export default async function SettingsPage() {
           <ThemeToggle />
         </Section>
 
-        <Section title="Areas" description="Editing, recolouring and reordering arrive in Phase 2.">
-          <ul className="grid gap-2 sm:grid-cols-2">
-            {areas.map((area) => (
-              <li
-                key={area.id}
-                className="flex items-center gap-3 rounded-xl border bg-background/50 px-3 py-2.5 text-sm"
-              >
-                <AreaIcon icon={area.icon} color={area.color} className="size-4 shrink-0" />
-                <span className="truncate">{area.name}</span>
-                <code className="ml-auto font-mono text-xs text-muted-foreground">
-                  #{area.slug}
-                </code>
-              </li>
-            ))}
-          </ul>
+        <Section
+          title="Areas"
+          description="Rename, recolour and reorder. The #tag is what you type in quick add. Archiving hides an area; its items keep it."
+        >
+          <AreasEditor areas={areas.map(pick)} archived={archived.map(pick)} />
+        </Section>
+
+        <Section title="Install" description="Use it like an app: its own window, home-screen icon, and (from Phase 5) notifications.">
+          <InstallAppButton />
         </Section>
 
         <Section title="Account">

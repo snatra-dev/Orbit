@@ -8,6 +8,7 @@ import {
   pinHorizonAction,
   restoreItemAction,
   setStatusAction,
+  snoozeItemAction,
   type ActionResult,
 } from "@/server/actions/items";
 import type { ItemView } from "@/server/services/items";
@@ -70,5 +71,21 @@ export function useItemActions() {
       toast(horizon ? "Moved" : "Back to automatic");
     });
 
-  return { complete, remove, pin, pending };
+  /** Reminders pause until tomorrow; Undo restores the previous snooze. */
+  const snooze = (item: Item & { snoozedUntil: string | null }) =>
+    startTransition(async () => {
+      if (failed(await snoozeItemAction(item.id))) return;
+      toast(`Snoozed “${item.title}” until tomorrow`, {
+        description: "No reminder for it today.",
+        duration: UNDO_MS,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            failed(await snoozeItemAction(item.id, item.snoozedUntil));
+          },
+        },
+      });
+    });
+
+  return { complete, remove, pin, snooze, pending };
 }

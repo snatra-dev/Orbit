@@ -65,6 +65,10 @@ export const updateItemSchema = z.object({ id: z.uuid(), ...itemFields }).partia
 export type UpdateItemInput = z.input<typeof updateItemSchema>;
 
 export const setStatusSchema = z.object({ id: z.uuid(), status: z.enum(ITEM_STATUSES) });
+export const snoozeSchema = z.object({
+  id: z.uuid(),
+  until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date").nullable().optional(),
+});
 export const pinHorizonSchema = z.object({ id: z.uuid(), horizon: z.enum(HORIZONS).nullable() });
 
 const localDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Pick a date");

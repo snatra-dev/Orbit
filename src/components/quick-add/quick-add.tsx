@@ -3,7 +3,7 @@
 import { format } from "date-fns";
 import { CalendarClock, CornerDownLeft, Flag, Hash, Loader2, Plus, Repeat } from "lucide-react";
 import { describeRecurrence, parseRRule } from "@/lib/recurrence";
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { areaColorValue } from "@/components/area-icon";
 import { parseQuickAdd } from "@/lib/quick-add/parse";
@@ -47,7 +47,9 @@ export function QuickAdd({
   onAdded?: () => void;
 }) {
   const [text, setText] = useState("");
-  const [pending, startTransition] = useTransition();
+  // Adds in flight. The field clears at once so several items can be typed back to back.
+  const [inFlight, setInFlight] = useState(0);
+  const pending = inFlight > 0;
   const inputRef = useRef<HTMLInputElement>(null);
 
   const parsed = useMemo(
@@ -60,19 +62,25 @@ export function QuickAdd({
   const area = areas.find((a) => a.slug === parsed?.areaSlug);
   const when = parsed?.dueAt ?? parsed?.startAt ?? null;
 
-  const submit = () => {
-    if (!text.trim() || pending) return;
-    startTransition(async () => {
-      const result = await quickAddAction(text);
+  const submit = async () => {
+    const value = text;
+    if (!value.trim() || !parsed?.title) return;
+    setText("");
+    setInFlight((n) => n + 1);
+    if (onAdded) onAdded();
+    else inputRef.current?.focus();
+    try {
+      const result = await quickAddAction(value);
       if (!result.ok) {
         toast.error(result.error);
+        // Give the text back (unless something new has been typed since).
+        setText((current) => current || value);
         return;
       }
       toast.success(`Added “${result.data.title}”`);
-      setText("");
-      if (onAdded) onAdded();
-      else inputRef.current?.focus();
-    });
+    } finally {
+      setInFlight((n) => n - 1);
+    }
   };
 
   return (
@@ -81,7 +89,7 @@ export function QuickAdd({
         className="flex items-center gap-2 px-3"
         onSubmit={(e) => {
           e.preventDefault();
-          submit();
+          void submit();
         }}
       >
         <Plus className="size-4 shrink-0 text-primary" aria-hidden />
@@ -97,7 +105,7 @@ export function QuickAdd({
         />
         <button
           type="submit"
-          disabled={!parsed?.title || pending}
+          disabled={!parsed?.title}
           aria-label="Add"
           className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
         >
