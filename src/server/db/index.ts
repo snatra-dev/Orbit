@@ -6,7 +6,7 @@ import * as schema from "./schema";
 
 function create() {
   // `prepare: false` is required by Supabase's transaction pooler (port 6543).
-  const client = postgres(env().DATABASE_URL, { prepare: false, max: 5 });
+  const client = postgres(env().DATABASE_URL, { prepare: false, max: env().DATABASE_POOL_MAX });
   return drizzle(client, { schema });
 }
 

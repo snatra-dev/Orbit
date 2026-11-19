@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Flag, ListChecks, MoreHorizontal, Pencil, Pin, Trash2 } from "lucide-react";
+import { Check, Flag, Link2, ListChecks, MoreHorizontal, Pencil, Pin, Repeat, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { areaColorValue } from "@/components/area-icon";
 import {
@@ -18,14 +18,14 @@ import type { ItemView } from "@/server/services/items";
 import { useItemSheet } from "./item-sheet";
 import { useItemActions } from "./use-item-actions";
 
-const toneClass = {
+export const toneClass = {
   overdue: "text-destructive bg-destructive/10",
   soon: "text-primary bg-primary/10",
   normal: "text-muted-foreground bg-muted",
 } as const;
 
 /** Re-renders once a minute so "Today 17:00" turns into "Overdue" without a reload. */
-function useNow() {
+export function useNow() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 60_000);
@@ -108,6 +108,17 @@ export function ItemRow({ item }: { item: ItemView }) {
             <span className="tabular inline-flex items-center gap-1">
               <ListChecks className="size-3" aria-hidden />
               {item.subtasks.done}/{item.subtasks.total}
+            </span>
+          ) : null}
+          {item.repeat ? (
+            <span className="inline-flex items-center gap-1" title="Repeats">
+              <Repeat className="size-3" aria-label="Repeats" />
+            </span>
+          ) : null}
+          {item.links.length ? (
+            <span className="inline-flex items-center gap-1" title="Links">
+              <Link2 className="size-3" aria-hidden />
+              {item.links.length}
             </span>
           ) : null}
           {item.horizonPin ? (

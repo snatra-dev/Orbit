@@ -1,7 +1,8 @@
 "use client";
 
 import { format } from "date-fns";
-import { CalendarClock, CornerDownLeft, Flag, Hash, Loader2, Plus } from "lucide-react";
+import { CalendarClock, CornerDownLeft, Flag, Hash, Loader2, Plus, Repeat } from "lucide-react";
+import { describeRecurrence, parseRRule } from "@/lib/recurrence";
 import { useMemo, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { areaColorValue } from "@/components/area-icon";
@@ -36,7 +37,15 @@ function Chip({ children, className }: { children: React.ReactNode; className?: 
  * Natural-language add bar. The preview is parsed in the browser as you type; the server
  * parses the same text again (with its own clock) when you press Enter.
  */
-export function QuickAdd({ areas, autoFocus }: { areas: AreaSummary[]; autoFocus?: boolean }) {
+export function QuickAdd({
+  areas,
+  autoFocus,
+  onAdded,
+}: {
+  areas: AreaSummary[];
+  autoFocus?: boolean;
+  onAdded?: () => void;
+}) {
   const [text, setText] = useState("");
   const [pending, startTransition] = useTransition();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -61,7 +70,8 @@ export function QuickAdd({ areas, autoFocus }: { areas: AreaSummary[]; autoFocus
       }
       toast.success(`Added “${result.data.title}”`);
       setText("");
-      inputRef.current?.focus();
+      if (onAdded) onAdded();
+      else inputRef.current?.focus();
     });
   };
 
@@ -111,6 +121,12 @@ export function QuickAdd({ areas, autoFocus }: { areas: AreaSummary[]; autoFocus
             <Chip className="bg-primary/10 text-primary">
               <CalendarClock className="size-3" aria-hidden />
               <span className="tabular">{whenText(when, parsed.allDay, parsed.endAt)}</span>
+            </Chip>
+          ) : null}
+          {parsed.rrule ? (
+            <Chip className="bg-primary/10 text-primary">
+              <Repeat className="size-3" aria-hidden />
+              {describeRecurrence(parseRRule(parsed.rrule))}
             </Chip>
           ) : null}
           {area ? (

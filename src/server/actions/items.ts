@@ -7,6 +7,8 @@ import { requireUser } from "../auth";
 import { NotFoundError, UnauthorizedError, ValidationError } from "../errors";
 import type { ServiceContext } from "../services/context";
 import * as itemsService from "../services/items";
+import * as seriesService from "../services/series";
+import * as subtasksService from "../services/subtasks";
 
 /**
  * Server actions for items: thin adapters. Each one re-checks the session + allowlist,
@@ -14,11 +16,14 @@ import * as itemsService from "../services/items";
  */
 export type ActionResult<T = null> = { ok: true; data: T } | { ok: false; error: string };
 
-async function run<T>(fn: (ctx: ServiceContext) => Promise<T>): Promise<ActionResult<T>> {
+async function run<T>(
+  fn: (ctx: ServiceContext) => Promise<T>,
+  { revalidate = true }: { revalidate?: boolean } = {},
+): Promise<ActionResult<T>> {
   try {
     await requireUser();
     const data = await fn({ now: new Date(), source: "manual" });
-    revalidatePath("/", "layout");
+    if (revalidate) revalidatePath("/", "layout");
     return { ok: true, data };
   } catch (error) {
     if (
@@ -46,7 +51,7 @@ export async function saveItemAction(form: ItemFormInput) {
     if (!parsed.success) {
       throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the form");
     }
-    return summary(await itemsService.updateItem(parsed.data, ctx));
+    return summary(await seriesService.saveItem(parsed.data, ctx));
   });
 }
 
@@ -64,4 +69,37 @@ export async function deleteItemAction(id: string) {
 
 export async function restoreItemAction(id: string) {
   return run(async (ctx) => summary(await itemsService.restoreItem(id, ctx)));
+}
+
+/** Full item for the sheet (deep link `?item=<id>`, command palette). Read-only. */
+export async function getItemAction(id: string) {
+  return run((ctx) => itemsService.getItem(id, ctx), { revalidate: false });
+}
+
+/** Command-palette search: open items whose title or notes match. Read-only. */
+export async function searchItemsAction(query: string) {
+  return run(
+    (ctx) => itemsService.searchItems(query, ctx),
+    { revalidate: false },
+  );
+}
+
+export async function stopRepeatingAction(id: string) {
+  return run((ctx) => seriesService.stopRepeating(id, ctx));
+}
+
+export async function addSubtaskAction(itemId: string, title: string) {
+  return run((ctx) => subtasksService.addSubtask({ itemId, title }, ctx));
+}
+
+export async function updateSubtaskAction(id: string, patch: { title?: string; done?: boolean }) {
+  return run((ctx) => subtasksService.updateSubtask({ id, ...patch }, ctx));
+}
+
+export async function deleteSubtaskAction(id: string) {
+  return run((ctx) => subtasksService.deleteSubtask(id, ctx));
+}
+
+export async function moveSubtaskAction(id: string, direction: "up" | "down") {
+  return run((ctx) => subtasksService.moveSubtask({ id, direction }, ctx));
 }

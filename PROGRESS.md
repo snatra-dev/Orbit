@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phase 2a (core tracker: items, quick add, Today + List, editing, undo) is committed. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 2b — Board, command palette, subtasks/tags/links editing, recurrence, mobile add button, first Playwright test. Do not start it until the user says so.
+**Current state:** Phase 2 (core tracker) is complete and committed: 2a (items, quick add, Today + List, editing, undo) and 2b (Board, command palette + shortcuts, checklist, links, repeating items, phone add button, `?item=` links, Playwright smoke tests). Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 3 — Design polish (Calendar view, motion, skeletons, swipe gestures, PWA). Do not start it until the user says so.
 
 Last updated: 2026-11-19
 
@@ -10,13 +10,26 @@ Last updated: 2026-11-19
 - [x] **0. Plan** — `CLAUDE.md`, `docs/SCHEMA.md`, `docs/API.md`, `docs/REMINDERS.md`, this file. No app code.
 - [x] **1. Foundation** — scaffold Next.js 16 + Tailwind 4 + shadcn, Drizzle + first migration (auth tables, `areas`, `settings`), Better Auth with Google + allowlist, `requireUser()`, `proxy.ts`, app shell with design tokens (dark/light, fonts), seed areas, `.env.example`, Vitest set up.
 - [x] **2a. Core tracker, part 1** — `items`/`subtasks`/`tags` schema, item service layer, horizon calc, quick add (chrono-node), Today + List views, edit sheet, complete/delete with undo toasts.
-- [ ] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE series + 8-week materialisation; pick the library), mobile floating add button, `?item=<id>` deep link, first Playwright smoke test.
+- [x] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE subset + 8-week materialisation), mobile floating add button, `?item=<id>` deep link, Playwright smoke tests.
 - [ ] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell.
 - [ ] **4. Google Calendar** — write `docs/GOOGLE_SETUP.md` first and walk the user through it; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, optional pull-sync, reconnect banner.
 - [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 2b — what exists now
+
+- Repeats: `src/lib/recurrence.ts` (own RRULE subset: DAILY/WEEKLY/MONTHLY, INTERVAL, BYDAY, UNTIL, COUNT — expanded on IST dates, no library), quick add understands "every mon 2-4pm", "daily", "every 2 weeks", "every weekday", "every other month". `src/server/services/series.ts`: hidden template row + occurrences for 8 weeks ahead, `makeRecurring`, `stopRepeating`, `applyToFutureOccurrences`, `materialiseAllSeries` (for the Phase 5 tick), `saveItem` (the sheet's Save).
+- `src/server/services/subtasks.ts`: add / update (tick, rename) / delete / move up-down. Links are edited in the sheet and saved with the form (http/https only).
+- Sheet (`src/components/items/item-form.tsx`): Repeat section (start repeating; for an occurrence: "apply to later ones too" and "stop repeating after this one"), Checklist (saves each change at once), Links. Mirrored in the URL as `?item=<id>`; opening such a URL opens the sheet.
+- Board (`/board`, `?by=status`): `@dnd-kit/core`, mouse + long-press touch + keyboard (Space to pick up/drop, Enter opens), optimistic moves. Horizon board: drop = pin. Status board: To do / In progress / Done (last 14 days).
+- Command palette (`src/components/shell/command-palette.tsx`, cmdk via shadcn): search items (one row per series), add via quick-add syntax, go to views, theme, shortcuts. Shortcuts: Ctrl/⌘+K, N, G then T/L/B/C/I/S, ?.
+- Phone: floating + button above the bottom nav opens quick add in a bottom sheet.
+- Playwright: `npm run e2e` (first time: `npm run e2e:install`). `e2e/server.ts` starts an in-memory Postgres + seeded test user + `next dev` on :3100; 4 smoke tests (sign-in redirect; quick add → sheet → checklist → complete/undo; palette add-repeating + navigate; phone add button).
+- Tests: 87 unit/service tests + 4 Playwright tests.
+
+Verified in the browser (local test database): repeating quick add (8 Mondays created), sheet checklist / links / save, `?item=` deep link on a fresh load, Board drag in both modes (phone and desktop widths), palette search / add / navigate, `G` `B` shortcut, phone add button. Lint, typecheck, unit tests, Playwright (twice) and production build green.
 
 ## Phase 2a — what exists now
 
@@ -43,12 +56,19 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
 
+## Decisions made in Phase 2b (details in `CLAUDE.md`)
+
+- Recurrence without a library: `rrule` (2.8, last release 2023) has timezone pitfalls and is far bigger than needed. A tested RRULE subset on IST dates covers weekly labs, daily habits and monthly dues; the stored string stays standard.
+- A series is a hidden template row; only occurrences appear anywhere. Deleted occurrences are never re-created (unique `(series_id, occurrence_on)`). Changing a repeat rule = "stop repeating" + set a new one (no rule editing UI).
+- Countdown cards skip repeating items.
+- Board drag on phones is a long-press (so swiping still scrolls columns); the sheet's Horizon/Status fields are the non-drag alternative.
+- Until Phase 5 wires the tick, a series only has occurrences up to 8 weeks from when it was created.
+
 ## Decisions made in Phase 2a (details in `CLAUDE.md`)
 
 - Phase 2 split into 2a/2b (too big for one session).
 - Horizon: overdue/today → Today, 1–7 days → This week, 8–31 → This month, later → Long term, no date → "No date" group. A pin overrides.
 - All-day items store midnight IST of their date; quick add makes a date without a time all-day; a time range makes an event.
-- The edit sheet opens from client state, not `?item=` (deep link moved to 2b).
 - Service tests run on PGlite (dev dependency only).
 
 ## Decisions made in Phase 1 (details in `CLAUDE.md`)
@@ -100,4 +120,4 @@ Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID
 
 ## Env vars
 
-In use: `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS` (documented in `.env.example`).
+In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS` (documented in `.env.example`).

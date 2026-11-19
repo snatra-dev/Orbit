@@ -16,15 +16,21 @@ import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
 import type { ServiceContext } from "./context";
+import { materialiseSeries, windowDates } from "./series";
 
 const { items, areas, tags, itemTags, subtasks } = schema;
 
 export type ItemRow = typeof items.$inferSelect;
 export type AreaSummary = Pick<typeof areas.$inferSelect, "id" | "name" | "slug" | "color" | "icon">;
+export type SubtaskView = { id: string; title: string; done: boolean };
 export type ItemView = ItemRow & {
   area: AreaSummary | null;
   tags: string[];
   subtasks: { total: number; done: number };
+  /** The checklist itself, in order. */
+  checklist: SubtaskView[];
+  /** For an occurrence of a repeating series: the series' rule (RRULE subset). */
+  repeat: string | null;
   /** Effective horizon (pin or computed) at the time of the read. */
   horizon: Horizon | null;
 };
@@ -92,29 +98,36 @@ async function hydrate(
     .where(inArray(itemTags.itemId, ids))
     .orderBy(asc(tags.name));
   const subtaskRows = await db()
-    .select({
-      itemId: subtasks.itemId,
-      total: sql<number>`count(*)::int`,
-      done: sql<number>`count(*) filter (where ${subtasks.done})::int`,
-    })
+    .select({ id: subtasks.id, itemId: subtasks.itemId, title: subtasks.title, done: subtasks.done })
     .from(subtasks)
     .where(inArray(subtasks.itemId, ids))
-    .groupBy(subtasks.itemId);
+    .orderBy(asc(subtasks.sortOrder), asc(subtasks.createdAt));
+  const seriesIds = [...new Set(rows.map((r) => r.item.seriesId).filter((id): id is string => Boolean(id)))];
+  const seriesRows = seriesIds.length
+    ? await db()
+        .select({ id: items.id, rrule: items.rrule })
+        .from(items)
+        .where(and(inArray(items.id, seriesIds), isNull(items.deletedAt)))
+    : [];
 
   const tagsByItem = new Map<string, string[]>();
   for (const t of tagRows) tagsByItem.set(t.itemId, [...(tagsByItem.get(t.itemId) ?? []), t.name]);
-  const subtasksByItem = new Map(subtaskRows.map((s) => [s.itemId, s]));
+  const checklists = new Map<string, SubtaskView[]>();
+  for (const { itemId, ...sub } of subtaskRows) checklists.set(itemId, [...(checklists.get(itemId) ?? []), sub]);
+  const ruleBySeries = new Map(seriesRows.map((r) => [r.id, r.rrule]));
 
-  return rows.map(({ item, area }) => ({
-    ...item,
-    area,
-    tags: tagsByItem.get(item.id) ?? [],
-    subtasks: {
-      total: subtasksByItem.get(item.id)?.total ?? 0,
-      done: subtasksByItem.get(item.id)?.done ?? 0,
-    },
-    horizon: effectiveHorizon(item, now),
-  }));
+  return rows.map(({ item, area }) => {
+    const checklist = checklists.get(item.id) ?? [];
+    return {
+      ...item,
+      area,
+      tags: tagsByItem.get(item.id) ?? [],
+      subtasks: { total: checklist.length, done: checklist.filter((c) => c.done).length },
+      checklist,
+      repeat: item.seriesId ? (ruleBySeries.get(item.seriesId) ?? null) : null,
+      horizon: effectiveHorizon(item, now),
+    };
+  });
 }
 
 const areaColumns = {
@@ -144,7 +157,8 @@ function selectItems() {
 // ---------------------------------------------------------------------------
 
 export async function getItem(id: string, ctx: Pick<ServiceContext, "now">): Promise<ItemView> {
-  const rows = await selectItems().where(and(eq(items.id, id), isNull(items.deletedAt)));
+  // Series templates (rrule set) are internal: only their occurrences are shown.
+  const rows = await selectItems().where(and(eq(items.id, id), isNull(items.deletedAt), isNull(items.rrule)));
   const [view] = await hydrate(rows, ctx.now);
   if (!view) throw new NotFoundError("That item doesn't exist (it may have been deleted)");
   return view;
@@ -156,6 +170,8 @@ export type ListFilters = {
   areaSlug?: string;
   query?: string;
   type?: "task" | "event";
+  /** With status "done": only items finished on or after this instant. */
+  doneSince?: Date;
 };
 
 const OPEN_STATUSES = ["todo", "in_progress"] as const;
@@ -164,12 +180,13 @@ export async function listItems(
   filters: ListFilters,
   ctx: Pick<ServiceContext, "now">,
 ): Promise<ItemView[]> {
-  const conditions = [isNull(items.deletedAt)];
+  const conditions = [isNull(items.deletedAt), isNull(items.rrule)];
   const status = filters.status ?? "open";
   if (status === "open") conditions.push(inArray(items.status, [...OPEN_STATUSES]));
   if (status === "done") conditions.push(inArray(items.status, ["done", "dropped"]));
   if (filters.areaSlug) conditions.push(eq(areas.slug, filters.areaSlug));
   if (filters.type) conditions.push(eq(items.type, filters.type));
+  if (filters.doneSince) conditions.push(gte(items.completedAt, filters.doneSince));
   const query = filters.query?.trim();
   if (query) {
     const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -210,7 +227,8 @@ export async function getDashboard(ctx: Pick<ServiceContext, "now">): Promise<Da
       const when = anchorDate(i);
       if (!when) return false;
       const days = daysBetween(today, localDateOf(when));
-      return i.type === "task" && days > 0 && days <= 60;
+      // Repeating items (weekly lab…) would crowd out the real deadlines.
+      return i.type === "task" && !i.seriesId && days > 0 && days <= 60;
     })
     .slice(0, 4);
 
@@ -220,6 +238,7 @@ export async function getDashboard(ctx: Pick<ServiceContext, "now">): Promise<Da
     .where(
       and(
         isNull(items.deletedAt),
+        isNull(items.rrule),
         eq(items.status, "done"),
         isNotNull(items.completedAt),
         gte(items.completedAt, startOfLocalDate(today)),
@@ -244,6 +263,13 @@ export async function getDashboard(ctx: Pick<ServiceContext, "now">): Promise<Da
 export async function createItem(input: CreateItemInput, ctx: ServiceContext): Promise<ItemView> {
   const data = normaliseDates(parse(createItemSchema, input));
   await assertArea(data.areaId);
+  if (data.rrule) {
+    const at = anchorDate(data);
+    if (!at) throw new ValidationError("A repeating item needs a date");
+    if (windowDates(data.rrule, localDateOf(at), localDateOf(ctx.now)).length === 0) {
+      throw new ValidationError("That repeat has no dates from today on");
+    }
+  }
 
   const id = await db().transaction(async (tx) => {
     const [row] = await tx
@@ -261,6 +287,7 @@ export async function createItem(input: CreateItemInput, ctx: ServiceContext): P
         allDay: data.allDay,
         horizonPin: data.horizonPin,
         links: data.links,
+        rrule: data.rrule,
         source: ctx.source,
         reminderAnchorOn: localDateOf(ctx.now),
         completedAt: data.status === "done" ? ctx.now : null,
@@ -276,10 +303,21 @@ export async function createItem(input: CreateItemInput, ctx: ServiceContext): P
     return itemId;
   });
 
+  if (data.rrule) {
+    // A repeat is stored as a hidden template; hand back its first real occurrence.
+    const first = await materialiseSeries(id, ctx);
+    return getItem(first!, ctx);
+  }
   return getItem(id, ctx);
 }
 
 export async function updateItem(input: UpdateItemInput, ctx: ServiceContext): Promise<ItemView> {
+  const id = await writeItemUpdate(input, ctx);
+  return getItem(id, ctx);
+}
+
+/** The update itself, without reading the result back (also used on hidden series templates). */
+export async function writeItemUpdate(input: UpdateItemInput, ctx: ServiceContext): Promise<string> {
   const { id, tags: tagNames, ...patch } = parse(updateItemSchema, input);
   const existing = await getLiveRow(id);
   if (patch.areaId !== undefined) await assertArea(patch.areaId);
@@ -310,7 +348,7 @@ export async function updateItem(input: UpdateItemInput, ctx: ServiceContext): P
     if (tagNames) await setTags(tx, id, tagNames);
   });
 
-  return getItem(id, ctx);
+  return id;
 }
 
 export async function setStatus(
@@ -367,7 +405,27 @@ export async function quickAdd(text: string, ctx: ServiceContext): Promise<ItemV
       areaId: area?.id ?? null,
       priority: parsed.priority ?? 2,
       tags: parsed.tags,
+      rrule: parsed.rrule,
     },
     ctx,
   );
+}
+
+/**
+ * Command-palette search: open items first, then finished ones; a repeating series shows
+ * only its next occurrence.
+ */
+export async function searchItems(query: string, ctx: Pick<ServiceContext, "now">, limit = 8) {
+  if (!query.trim()) return [];
+  const found = await listItems({ status: "all", query: query.slice(0, 100) }, ctx);
+  const open = (i: ItemView) => i.status === "todo" || i.status === "in_progress";
+  const seen = new Set<string>();
+  return [...found.filter(open), ...found.filter((i) => !open(i))]
+    .filter((i) => {
+      if (!i.seriesId) return true;
+      if (seen.has(i.seriesId)) return false;
+      seen.add(i.seriesId);
+      return true;
+    })
+    .slice(0, limit);
 }

@@ -58,7 +58,8 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
 - **Lazy singletons, not import-time side effects:** `env()`, `db()` and `auth()` are functions that build on first call. Lint, typecheck, tests and `next build` therefore work without `.env.local`. `getUser()` reads `headers()` *before* touching `auth()` so the build marks private routes dynamic instead of trying to prerender them.
 - **Auth helpers** (`src/server/auth.ts`): `getUser()` → user or null (request-cached); `requireUser()` throws `UnauthorizedError` (actions, route handlers, MCP tools); `requireUserOrRedirect()` for pages/layouts, redirecting to `/sign-in?error=signed_out`. `proxy.ts` lets `/sign-in?error=…` through even with a cookie, which is what prevents a redirect loop on a stale cookie.
 - **Passkeys are deferred** to the Settings work (with the devices list). Adding the plugin later is one small migration.
-- **Items (Phase 2a):** horizon thresholds and all-day rules live in `src/lib/horizon.ts` / `src/lib/quick-add/parse.ts` (all-day = midnight IST; a time range = event). `getDashboard`/`listItems` fetch open items and partition in JS — fine for one user. Server actions return `ActionResult` (`{ ok: true, data } | { ok: false, error }`) and call `revalidatePath("/", "layout")`. The edit sheet lives in `ItemSheetProvider` (app layout) and is opened with `useItemSheet().open(item)`.
+- **Items (Phase 2a):** horizon thresholds and all-day rules live in `src/lib/horizon.ts` / `src/lib/quick-add/parse.ts` (all-day = midnight IST; a time range = event). `getDashboard`/`listItems` fetch open items and partition in JS — fine for one user. Server actions return `ActionResult` (`{ ok: true, data } | { ok: false, error }`) and call `revalidatePath("/", "layout")`. The edit sheet lives in `ItemSheetProvider` (app layout) and is opened with `useItemSheet().open(item)` or `.openById(id)`; it mirrors the open item into `?item=<id>` with `window.history.replaceState(null, …)` — the state **must be `null`**, otherwise Next ignores the change and drops the param on the next refresh.
+- **Board / palette (Phase 2b):** Board uses `@dnd-kit/core` (Mouse + Touch long-press + Keyboard sensors; pass `id={useId()}` to `DndContext` or hydration warns). The command palette (`CommandPaletteProvider`, app layout) owns the global shortcuts (Ctrl/⌘+K, N, G+key, ?), ignored while typing or when any dialog is open. It runs cmdk with `shouldFilter={false}` and a controlled selection that resets to the first row whenever rows change; row order decides what Enter does (matching items → a view whose name you typed → Add).
 
 - **Better Auth instead of Auth.js.** Auth.js v5 is still beta (`5.0.0-beta.32`) and in maintenance mode under the Better Auth team; stable `next-auth` is v4. Better Auth is stable, and gives three brief requirements nearly for free: passkeys, a signed-in-devices list with revoke (DB sessions), and an `mcp()` plugin that makes the app an OAuth 2.1 authorization server for the MCP connector. *Verify the plugin APIs against better-auth.com docs at the start of Phases 1 and 6 — the MCP/OAuth-provider plugin was being reorganised across 1.7/1.8.*
 - **Allowlist enforced three times:** (a) in Better Auth's user-creation/sign-in hook (reject non-`ALLOWED_EMAILS`), (b) `proxy.ts` as a cheap optimistic redirect only, (c) `requireUser()` called at the top of every server action, route handler and MCP tool — it re-checks the session **and** the allowlist. Never rely on `proxy.ts` alone (there was a proxy-bypass advisory in Next <16.2.6).
@@ -72,7 +73,7 @@ Schedulers    ──► /api/cron/* (CRON_SECRET) ──────────
   - The daily DB traffic also keeps the free Supabase project from pausing (it pauses after ~1 week of inactivity).
 - **Reminders:** one pure function `computeReminderDates()` in `src/lib/reminders/schedule.ts`, constants overridable from Settings. Dates are computed on the fly from `(created_at, due_at, config)` — not stored — so changing a deadline needs no recompute step. Rule and worked examples: `docs/REMINDERS.md`. **Phase 5 must show the user the schedule for 3/8/20/45/90 days and get approval before wiring.**
 - **Horizon** is computed (`today` / `week` / `month` / `long`) from the due date in IST at read time; `items.horizon_pin` overrides it. Nothing to migrate as time passes.
-- **Recurrence:** an item with an RRULE is a *series template*; concrete occurrences are materialised as normal items for a rolling 8-week window (on create and by the daily tick). Each occurrence has its own status, reminders and calendar event. Simple and good enough; revisit in Phase 2 if it gets awkward.
+- **Recurrence (built in 2b):** an item with an RRULE is a hidden *series template* (`rrule` set; filtered out of every read); concrete occurrences (`series_id` + `occurrence_on`) are materialised as normal items for 8 weeks ahead (`SERIES_WINDOW_DAYS`) on create and, from Phase 5, by the tick via `materialiseAllSeries()`. Each occurrence has its own status, checklist, reminders and calendar event. Rules are a small RFC 5545 subset parsed/expanded by `src/lib/recurrence.ts` on IST dates (no library). `stopRepeating` soft-deletes the template + later open occurrences; `applyToFutureOccurrences` copies an occurrence's details and time of day onto the template and later open ones (uses `writeItemUpdate`, because `getItem` hides templates).
 - **Deletes are soft** (`deleted_at`) to support toast-undo; the daily tick hard-deletes rows older than 30 days.
 - **MCP auth:** claude.ai/desktop/mobile custom connectors support OAuth (DCR or CIMD, PKCE S256, callback `https://claude.ai/api/mcp/auth_callback`) or authless; static bearer headers are a limited beta for org Owners, so not usable. Plan: OAuth via Better Auth's MCP plugin (consent screen gated by the same allowlist) + for Claude Code a rotatable bearer token (`Authorization: Bearer`, stored hashed in `api_tokens`). Never tokens in URLs. Unauthenticated requests get `401` with `WWW-Authenticate: Bearer resource_metadata=…`. Claude Code's loopback redirect (`http://localhost:<any port>/callback`) must match port-agnostically if OAuth is used there too.
 - **Gmail candidates never enter the tracker directly.** Extractors implement one interface (`extract(email) → Candidate[]`); heuristic is default, LLM is opt-in. Everything lands in `candidates` with status `pending`.
@@ -118,6 +119,7 @@ docs/
 - The app name comes from `APP_NAME` in `src/lib/config.ts` — never hard-code "Orbit" in UI text.
 - Area colours are token names (`blue`, `violet`, … → `--area-*` in `globals.css`); area icons are lucide names listed in `src/components/area-icon.tsx`. Add new choices in both places.
 - Forms use native `<select>`/date/time inputs (good on Android, no empty-value problems with Radix Select).
+- Unused parameters/vars are prefixed `_` (ESLint is configured to allow that), e.g. services that don't need `ctx` yet.
 - shadcn style is `radix-nova`; generated components import `cn` from the `cn` package. Theme switching uses `next-themes` (class on `<html>`, stored per device).
 - TypeScript strict, no `any`. Zod schemas in `src/lib/validation/` are the single source for input types (`z.infer`).
 - Server Components by default; `"use client"` only where there is interactivity. Mutations via server actions; route handlers only for external callers (cron, webhooks, OAuth callbacks, MCP, service worker).
@@ -137,7 +139,8 @@ npm run build        # works without .env.local
 npm run lint
 npm run typecheck    # next typegen && tsc --noEmit (typegen creates the global PageProps/LayoutProps types)
 npm test             # vitest run
-npm run e2e          # playwright
+npm run e2e          # playwright (starts its own throwaway DB + dev server on :3100)
+npm run e2e:install  # once: download Playwright's Chromium
 npm run db:generate  # drizzle-kit generate
 npm run db:migrate   # drizzle-kit migrate
 npm run db:seed      # seed default areas + settings row (idempotent)
@@ -147,7 +150,7 @@ Regenerating the Better Auth tables (only when auth plugins change): the CLI can
 
 Service tests use PGlite: `tests/helpers/db.ts` runs the real migrations into an in-memory Postgres and installs it as `db()` (via `globalThis.__orbitDb`).
 
-Checking the UI without Supabase/Google (how Phase 2a was verified): run `@electric-sql/pglite-socket` from a scratch folder **in memory** (on-disk mode hung on Windows) on port 5433; `drizzle-kit migrate` + seed against it; insert a `user` + `session` row; set cookie `better-auth.session_token=<token>.<base64 HMAC-SHA256(token, BETTER_AUTH_SECRET)>` (URL-encoded); run `next dev -p 3001` with dummy env vars. pglite-socket breaks with several concurrent connections ("unnamed prepared statement does not exist"), so temporarily set `max: 1` in `src/server/db/index.ts` and revert it afterwards. `TaskStop` can leave `next dev` running; free the port before restarting.
+Checking the UI without Supabase/Google: `npx tsx e2e/server.ts` starts exactly that — in-memory PGlite (migrated, seeded, with a test user + session) on :5544 and `next dev` on :3100 with dummy env (see `e2e/env.ts`; the session cookie is `better-auth.session_token=<sessionCookieValue()>`). Stop any other `next dev` in this folder first (they share `.next`). PGlite's socket server multiplexes connections at the message level, so overlapping queries from two connections fail with "unnamed prepared statement does not exist"; use `DATABASE_POOL_MAX=1` and expect the *first* request after start-up to fail occasionally (the e2e global setup warms up and retries). Real Postgres doesn't do this. `TaskStop` can leave `next dev` running; free the port before restarting.
 
 Standalone scripts that import server code (like the seed) run with `tsx --conditions=react-server` so `server-only` resolves to its no-op build. Vitest aliases `server-only` to `tests/server-only.ts` for the same reason.
 
@@ -156,6 +159,7 @@ Standalone scripts that import server code (like the seed) run with `tsx --condi
 | Var | Phase | Purpose |
 |---|---|---|
 | `DATABASE_URL` | 1 | Supabase pooled Postgres URL |
+| `DATABASE_POOL_MAX` | 2b | Optional, default 5. Connections per server instance (1 for the local PGlite test DB) |
 | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | 1 | Session signing, base URL |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 1 | Sign-in (and integrations from Phase 4) |
 | `ALLOWED_EMAILS` | 1 | Comma-separated allowlist |

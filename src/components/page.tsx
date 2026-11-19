@@ -6,15 +6,20 @@ export function Page({
   title,
   subtitle,
   actions,
+  wide,
   children,
 }: {
   title: string;
   subtitle?: ReactNode;
   actions?: ReactNode;
+  /** Board-style pages use the full width. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 pt-6 pb-10 sm:px-8 sm:pt-10">
+    <div
+      className={`mx-auto w-full px-4 pt-6 pb-10 sm:px-8 sm:pt-10 ${wide ? "max-w-[110rem]" : "max-w-5xl"}`}
+    >
       <header className="mb-8 flex items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="font-heading text-2xl font-semibold tracking-tight sm:text-3xl">

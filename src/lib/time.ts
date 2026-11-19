@@ -46,6 +46,11 @@ export function addLocalDays(date: LocalDate, days: number): LocalDate {
   return format(addDays(parseLocal(date), days), "yyyy-MM-dd");
 }
 
+/** Day of the week of a local date: 0 = Sunday … 6 = Saturday. */
+export function weekdayOf(date: LocalDate): number {
+  return parseLocal(date).getDay();
+}
+
 /** Plain-calendar Date for a local date, only for date-fns arithmetic. */
 function parseLocal(date: LocalDate): Date {
   const [y, m, d] = date.split("-").map(Number);

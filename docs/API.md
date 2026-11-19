@@ -21,7 +21,7 @@ Every one of them starts with `requireUser()` (session + allowlist), except wher
 | `/settings` | Areas, reminders, channels, Google, Gmail filters, MCP, devices, appearance |
 | `/offline` | PWA offline shell |
 
-Item detail opens as a sheet over the current view, not a separate page. (Phase 2a opens it from client state; the `?item=<id>` deep link comes in 2b.)
+Item detail opens as a sheet over the current view, not a separate page. Any view accepts `?item=<id>` to open it (shareable; notifications will use it). `/board?by=status` switches the board to status columns.
 
 ## Route handlers
 
@@ -42,7 +42,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 
 ## Server actions (by service)
 
-- **items** (built in 2a, `src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `updateItem`), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo). Still to come: `snoozeItem` (Phase 5), subtask add/toggle/reorder/delete (2b)
+- **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. Still to come: `snoozeItem` (Phase 5)
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
 - **reminders** — `setItemReminders`, `previewSchedule`, `updateReminderSettings`, `sendTestNotification(channel)`
 - **calendar** — `disconnectGoogle(purpose)`, `chooseCalendar`, `syncNow`, `togglePopups`

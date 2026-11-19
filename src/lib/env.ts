@@ -8,6 +8,8 @@ import { parseAllowedEmails } from "./allowlist";
  */
 export const envSchema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+  /** Connections per server instance. 1 for the local PGlite test server (it can't multiplex). */
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(20).default(5),
   BETTER_AUTH_SECRET: z.string().min(32, "must be at least 32 characters"),
   BETTER_AUTH_URL: z.url(),
   GOOGLE_CLIENT_ID: z.string().min(1),

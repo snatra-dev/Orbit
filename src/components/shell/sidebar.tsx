@@ -5,6 +5,7 @@ import { APP_NAME } from "@/lib/config";
 import type { Area } from "@/server/services/areas";
 import { MAIN_NAV, SETTINGS_NAV, type NavItem } from "./nav";
 import { NavLink } from "./nav-link";
+import { PaletteButton } from "./palette-button";
 import { UserMenu, type ShellUser } from "./user-menu";
 
 const linkClass =
@@ -36,6 +37,7 @@ export function Sidebar({ user, areas }: { user: ShellUser; areas: Area[] }) {
       </Link>
 
       <nav aria-label="Main" className="flex-1 overflow-y-auto px-3 pb-3">
+        <PaletteButton />
         <ul className="space-y-0.5">
           {MAIN_NAV.map((item) => (
             <Item key={item.href} item={item} />
