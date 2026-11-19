@@ -94,10 +94,10 @@ Checks: an `event` has `start_at`; `end_at ≥ start_at`.
 | `llm_extractor_enabled` | boolean | false |
 | `theme` | text | `dark` |
 
-## Phase 4: Google
+## Phase 4: Google (migration `0002_google_connections.sql`)
 
 ### `google_connections`
-One row per purpose so Calendar and Gmail can use different Google accounts.
+One row per purpose so Calendar and Gmail can use different Google accounts. `purpose` and `status` are enums (`google_purpose`, `connection_status`).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -107,10 +107,13 @@ One row per purpose so Calendar and Gmail can use different Google accounts.
 | `scopes` | text[] | |
 | `status` | text | `ok` / `needs_reconnect` |
 | `calendar_id` | text | the "Orbit" calendar (or a chosen one) |
+| `calendar_name` | text | shown in Settings |
 | `calendar_sync_token` | text | incremental pull |
 | `gmail_history_id` | text | scan cursor |
 | `last_sync_at` | timestamptz | |
 | `last_error` | text | |
+
+Item bookkeeping (columns from Phase 2a): `gcal_synced_at` = the item's `updated_at` that was last pushed, so `updated_at > gcal_synced_at` means "changed since the last push". The sync writes these columns without bumping `updated_at`.
 
 ## Phase 5: reminders
 

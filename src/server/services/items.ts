@@ -16,6 +16,7 @@ import {
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
+import { syncItems } from "./calendar-sync";
 import type { ServiceContext } from "./context";
 import { materialiseSeries, windowDates } from "./series";
 
@@ -258,8 +259,8 @@ export async function getDashboard(ctx: Pick<ServiceContext, "now">): Promise<Da
 // ---------------------------------------------------------------------------
 // Writes
 // ---------------------------------------------------------------------------
-// Phase 4 hooks Google Calendar sync into create/update/delete here; reminder dates
-// (Phase 5) are computed on the fly from reminder_anchor_on, so nothing to do yet.
+// Every write ends with syncItems(ids): Google Calendar follows the item (never fails the write).
+// Reminder dates (Phase 5) are computed on the fly from reminder_anchor_on, so nothing to do there.
 
 export async function createItem(input: CreateItemInput, ctx: ServiceContext): Promise<ItemView> {
   const data = normaliseDates(parse(createItemSchema, input));
@@ -309,6 +310,7 @@ export async function createItem(input: CreateItemInput, ctx: ServiceContext): P
     const first = await materialiseSeries(id, ctx);
     return getItem(first!, ctx);
   }
+  await syncItems([id]);
   return getItem(id, ctx);
 }
 
@@ -348,7 +350,7 @@ export async function writeItemUpdate(input: UpdateItemInput, ctx: ServiceContex
       .where(eq(items.id, id));
     if (tagNames) await setTags(tx, id, tagNames);
   });
-
+  await syncItems([id]);
   return id;
 }
 
@@ -376,6 +378,7 @@ export async function deleteItem(id: string, ctx: ServiceContext): Promise<{ id:
     .where(and(eq(items.id, id), isNull(items.deletedAt)))
     .returning({ id: items.id, title: items.title });
   if (!row) throw new NotFoundError("That item doesn't exist (it may have been deleted)");
+  await syncItems([row.id]);
   return row;
 }
 
@@ -386,6 +389,7 @@ export async function restoreItem(id: string, ctx: ServiceContext): Promise<Item
     .where(and(eq(items.id, id), isNotNull(items.deletedAt)))
     .returning({ id: items.id });
   if (!row) throw new NotFoundError("Nothing to restore");
+  await syncItems([row.id]);
   return getItem(row.id, ctx);
 }
 

@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–3 are complete and committed. Phase 3 added the Calendar (month/week), motion, loading skeletons, swipe to complete/snooze on phones, area editing in Settings, and the PWA (manifest, icons, service worker with offline page, install button). Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 4 — Google Calendar. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach. Phase 4 needs the user's Google Cloud setup to test for real; write `docs/GOOGLE_SETUP.md` first and build/test against mocks until they've done it.
+**Current state:** Phases 1–3 and 4a are complete and committed. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 4b — pull-sync from Google Calendar (incremental `syncToken`, last write wins, `gcal_import_enabled`) and showing the user's other Google events greyed out in the Calendar view (`show_gcal_events`). Then Phase 5. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -12,11 +12,24 @@ Last updated: 2026-11-20
 - [x] **2a. Core tracker, part 1** — `items`/`subtasks`/`tags` schema, item service layer, horizon calc, quick add (chrono-node), Today + List views, edit sheet, complete/delete with undo toasts.
 - [x] **2b. Core tracker, part 2** — Board (columns by horizon / status, drag = pin or status change), command palette (Ctrl+K) + keyboard shortcuts, subtask checklist + links editing in the sheet, recurrence (RRULE subset + 8-week materialisation), mobile floating add button, `?item=<id>` deep link, Playwright smoke tests.
 - [x] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell. Also: area management in Settings (missed in Phase 2).
-- [ ] **4. Google Calendar** — write `docs/GOOGLE_SETUP.md` first and walk the user through it; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, optional pull-sync, reconnect banner.
+- [x] **4a. Google Calendar push** — `docs/GOOGLE_SETUP.md`; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, calendar picker, reconnect banner.
+- [ ] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
 - [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 4a — what exists now
+
+- `docs/GOOGLE_SETUP.md`: account choice (personal Gmail recommended; how to test the college account), Personal-mode project, Calendar + Gmail APIs, `.env.local` values, connecting, checks, the 7-day problem with an options table, security (revoke, rotate secret), adding the Vercel URL later.
+- Env (optional): `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY`. Without them the app runs and Settings says "not set up".
+- Migration `0002_google_connections.sql`. `src/lib/crypto.ts` (AES-256-GCM, `v1.` prefix). `src/lib/gcal/event.ts` (pure item → event mapping). `src/server/integrations/google.ts` (OAuth + Calendar REST via fetch). `src/server/services/google.ts` (connections, token refresh, `needs_reconnect` on `invalid_grant`), `calendar-sync.ts` (`syncItems`, `syncDirty`, `ensureCalendar`, `chooseCalendar`), `settings.ts`.
+- Every item write (create, update, status, delete, restore, repeat materialise, stop repeating) calls `syncItems(ids)`; failures never fail the write (status `error` → retried by `syncDirty`; broken access → `pending`).
+- Event rules: task = "Due: <title>", 30-min block starting at the deadline, shown as free; event = its own times (1 h if no end); all-day = dates; done = "✓ " prefix; dropped/deleted/undated = event removed; series templates never synced, each occurrence gets its own event. Description = notes + "Open in Orbit" link. Pop-ups off by default; on = 60 min before / 09:00 the day before all-day.
+- Routes `/api/google/connect` + `/callback`; Settings → Google Calendar (connect, status, Sync now, Disconnect, pop-up switch, calendar picker); reconnect banner on every page; "Synced to Google Calendar" line in the item sheet.
+- Tests: 120 unit/service (crypto, event mapping, sync against a fake Calendar API on PGlite) + 12 Playwright (connect redirect params, forged state, cancelled consent).
+
+Verified: lint, typecheck, unit tests, Playwright; Settings in all three states (not connected / connected / needs reconnect) on desktop and phone via screenshots. **Not verified:** a real Google round trip (needs the user's Google project).
 
 ## Phase 3 — what exists now
 
@@ -69,6 +82,15 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 4a (details in `CLAUDE.md`)
+
+- Integrations use a separate **Personal-mode** Google Cloud project (2025+ Google Auth Platform feature): no verification, no unverified-app screen, no 7-day refresh-token expiry, but only the creating account can authorise. Sign-in keeps its own External/Testing client (basic scopes are exempt from the 7-day rule). Recommended account: personal Gmail (college Workspace admins can block third-party Gmail/Calendar access; "Internal" needs college IT).
+- Plain `fetch` against Google's REST endpoints instead of `googleapis` (huge package, four endpoints needed; easier to fake in tests).
+- Scopes: `calendar.app.created` (make the Orbit calendar), `calendar.calendarlist.readonly` (picker), `calendar.events` (write to a chosen calendar; read other events in 4b).
+- Sync is inline after each write (concurrency 4) instead of a queue; bulk jobs (back-fill after connecting, pop-up toggle) run in `after()`.
+- Switching calendar or Google account: Orbit's events are deleted from the old calendar (when still reachable) and re-created in the new one.
+- Disconnect leaves existing events in Google Calendar (said in the confirm dialog).
 
 ## Decisions made in Phase 3 (details in `CLAUDE.md`)
 
@@ -137,8 +159,14 @@ Now (to try it with your own account) — full click-by-click instructions are i
 - [ ] `npm run db:migrate`, `npm run db:seed`, `npm run dev`, sign in at http://localhost:3000.
 - [ ] Delete the old OneDrive Desktop copy of the project.
 
+Phase 4 (Google Calendar) — click-by-click in `docs/GOOGLE_SETUP.md`:
+- [ ] Decide the integration account (personal Gmail recommended).
+- [ ] Create the Personal-mode project, enable Calendar + Gmail APIs.
+- [ ] Add `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY` to `.env.local`; restart.
+- [ ] Settings → Connect Google Calendar; run the checks in step 6.
+
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 
 ## Env vars
 
-In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS` (documented in `.env.example`).
+In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`, and (optional, Phase 4) `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY` (documented in `.env.example`).

@@ -3,9 +3,14 @@ import type { ReactNode } from "react";
 import { Page } from "@/components/page";
 import { InstallAppButton } from "@/components/pwa/install-button";
 import { AreasEditor } from "@/components/settings/areas-editor";
+import { GoogleCalendarSettings } from "@/components/settings/google-calendar";
+import { APP_NAME } from "@/lib/config";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { requireUserOrRedirect } from "@/server/auth";
 import { listArchivedAreas, listAreas } from "@/server/services/areas";
+import { countSyncFailures } from "@/server/services/calendar-sync";
+import { getConnection, isGoogleConfigured } from "@/server/services/google";
+import { getSettings } from "@/server/services/settings";
 import { SignOutButton } from "./sign-out-button";
 
 export const metadata: Metadata = { title: "Settings" };
@@ -36,9 +41,16 @@ const pick = ({ id, name, slug, color, icon }: { id: string; name: string; slug:
   icon,
 });
 
-export default async function SettingsPage() {
+export default async function SettingsPage({ searchParams }: PageProps<"/settings">) {
   const user = await requireUserOrRedirect();
-  const [areas, archived] = await Promise.all([listAreas(), listArchivedAreas()]);
+  const [areas, archived, calendar, settings, failedItems] = await Promise.all([
+    listAreas(),
+    listArchivedAreas(),
+    getConnection("calendar"),
+    getSettings(),
+    countSyncFailures(),
+  ]);
+  const googleResult = (await searchParams).google;
 
   return (
     <Page title="Settings">
@@ -52,6 +64,33 @@ export default async function SettingsPage() {
           description="Rename, recolour and reorder. The #tag is what you type in quick add. Archiving hides an area; its items keep it."
         >
           <AreasEditor areas={areas.map(pick)} archived={archived.map(pick)} />
+        </Section>
+
+        <Section
+          title="Google Calendar"
+          description="Dated items appear in your Google Calendar and follow every change."
+        >
+          <div id="google" className="scroll-mt-20">
+            <GoogleCalendarSettings
+              configured={isGoogleConfigured()}
+              connection={
+                calendar
+                  ? {
+                      googleEmail: calendar.googleEmail,
+                      status: calendar.status,
+                      calendarId: calendar.calendarId,
+                      calendarName: calendar.calendarName,
+                      lastSyncAt: calendar.lastSyncAt?.toISOString() ?? null,
+                      lastError: calendar.lastError,
+                    }
+                  : null
+              }
+              popups={settings.gcalPopups}
+              failedItems={failedItems}
+              result={typeof googleResult === "string" ? googleResult : null}
+              appName={APP_NAME}
+            />
+          </div>
         </Section>
 
         <Section title="Install" description="Use it like an app: its own window, home-screen icon, and (from Phase 5) notifications.">

@@ -21,6 +21,10 @@ export const E2E_ENV = {
   GOOGLE_CLIENT_ID: "e2e-dummy",
   GOOGLE_CLIENT_SECRET: "e2e-dummy",
   ALLOWED_EMAILS: E2E_USER.email,
+  // Lets Settings offer "Connect Google Calendar"; the redirect is intercepted in the tests.
+  GOOGLE_INTEGRATION_CLIENT_ID: "e2e-integration.apps.googleusercontent.com",
+  GOOGLE_INTEGRATION_CLIENT_SECRET: "e2e-dummy",
+  ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
 };
 
 /** Better Auth's signed session cookie value: `<token>.<base64 HMAC-SHA256>`. */

@@ -15,6 +15,13 @@
       "when": 1795098632549,
       "tag": "0001_items",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795118382386,
+      "tag": "0002_google_connections",
+      "breakpoints": true
     }
   ]
 }

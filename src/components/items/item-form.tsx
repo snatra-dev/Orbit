@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { CalendarSyncNote } from "./calendar-sync-note";
 import { Textarea } from "@/components/ui/textarea";
 import { HORIZON_LABELS, HORIZONS } from "@/lib/horizon";
 import { describeRecurrence, parseRRule, WEEKDAY_SHORT, WEEKDAYS, weekdayCode } from "@/lib/recurrence";
@@ -381,6 +382,7 @@ export function ItemForm({
             onChange={(e) => set("notes", e.target.value)}
           />
         </Field>
+        <CalendarSyncNote status={item.gcalSyncStatus} error={item.gcalError} />
       </div>
 
       <SheetFooter className="flex-row items-center justify-between border-t">

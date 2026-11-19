@@ -177,6 +177,34 @@ export const tags = pgTable("tags", {
   ...timestamps,
 }).enableRLS();
 
+// ---------------------------------------------------------------------------
+// Phase 4: Google connections
+// ---------------------------------------------------------------------------
+
+export const googlePurpose = pgEnum("google_purpose", ["calendar", "gmail"]);
+export const connectionStatus = pgEnum("connection_status", ["ok", "needs_reconnect"]);
+
+/** One row per purpose, so Calendar and Gmail may use different Google accounts. */
+export const googleConnections = pgTable("google_connections", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  purpose: googlePurpose("purpose").notNull().unique(),
+  googleEmail: text("google_email").notNull(),
+  /** AES-256-GCM (src/lib/crypto.ts) with ENCRYPTION_KEY. */
+  refreshTokenEnc: text("refresh_token_enc").notNull(),
+  scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+  status: connectionStatus("status").notNull().default("ok"),
+  /** Calendar the items are written to (the "Orbit" calendar by default). */
+  calendarId: text("calendar_id"),
+  calendarName: text("calendar_name"),
+  /** Incremental pull-sync cursor (Calendar events.list syncToken). */
+  calendarSyncToken: text("calendar_sync_token"),
+  /** Gmail scan cursor (Phase 7). */
+  gmailHistoryId: text("gmail_history_id"),
+  lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  ...timestamps,
+}).enableRLS();
+
 export const itemTags = pgTable(
   "item_tags",
   {

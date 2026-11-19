@@ -28,8 +28,8 @@ Item detail opens as a sheet over the current view, not a separate page. Any vie
 | Method + path | Auth | Purpose | Phase |
 |---|---|---|---|
 | `ALL /api/auth/[...all]` | Better Auth | Sign-in, sessions, passkeys, OAuth server endpoints for MCP | 1 |
-| `GET /api/google/connect?purpose=calendar\|gmail` | session | Start the integrations OAuth flow (offline access, consent prompt, signed `state`) | 4 |
-| `GET /api/google/callback` | session + `state` | Store the encrypted refresh token | 4 |
+| `GET /api/google/connect` | session | Start the Calendar OAuth flow (Personal-mode client, offline access, consent prompt, PKCE S256 + `state` in an httpOnly cookie). Gmail gets `?purpose=gmail` in Phase 7 | 4 |
+| `GET /api/google/callback` | session + `state` | Checks state + granted scopes, stores the encrypted refresh token, finds/creates the "Orbit" calendar, back-fills items after responding; redirects to `/settings?google=connected\|denied\|missing_scopes\|expired\|api_disabled\|not_configured\|error` | 4 |
 | `POST /api/cron/tick` | `Authorization: Bearer CRON_SECRET` | Scheduler entry: reminders, Gmail scan, calendar pull, recurrence, retries, purge | 5 |
 | `GET /api/cron/tick` | same (Vercel cron sends GET) | Backup trigger | 5 |
 | `POST /api/push/subscribe`, `DELETE /api/push/subscribe` | session | Save / remove a push subscription | 5 |
@@ -45,7 +45,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 - **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. `snoozeItemAction(id, until?)` (Phase 3; default tomorrow, `null` clears). **areas** (`src/server/actions/areas.ts`) — `createAreaAction`, `updateAreaAction` (name/#tag/colour/icon), `moveAreaAction`, `archiveAreaAction`, `restoreAreaAction`
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
 - **reminders** — `setItemReminders`, `previewSchedule`, `updateReminderSettings`, `sendTestNotification(channel)`
-- **calendar** — `disconnectGoogle(purpose)`, `chooseCalendar`, `syncNow`, `togglePopups`
+- **calendar** (`src/server/actions/google.ts`) — `disconnectCalendarAction`, `setCalendarPopupsAction(on)`, `syncCalendarNowAction`, `listCalendarsAction`, `chooseCalendarAction({id,name})`, `useOrbitCalendarAction`. Push sync itself is not an action: every item write calls `syncItems(ids)` in `src/server/services/calendar-sync.ts`
 - **gmail / candidates** — `scanNow`, `approveCandidate(id, edits?)`, `mergeCandidate(id, itemId)`, `rejectCandidate`, filter CRUD
 - **settings / devices** — `updateSettings`, `revokeSession`, `rotateMcpToken`, `startTelegramLink`
 

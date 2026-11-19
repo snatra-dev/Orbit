@@ -6,6 +6,7 @@ import { addLocalDays, instantFromLocal, localDateOf, localParts, type LocalDate
 import type { ItemFormOutput, UpdateItemInput } from "@/lib/validation/items";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
+import { syncItems } from "./calendar-sync";
 import type { ServiceContext } from "./context";
 import { getItem, updateItem, writeItemUpdate, type ItemRow, type ItemView } from "./items";
 
@@ -70,7 +71,7 @@ export async function materialiseSeries(templateId: string, ctx: Pick<ServiceCon
     .from(subtasks)
     .where(eq(subtasks.itemId, template.id));
 
-  await db().transaction(async (tx) => {
+  const createdIds = await db().transaction(async (tx) => {
     const created = await tx
       .insert(items)
       .values(
@@ -93,7 +94,7 @@ export async function materialiseSeries(templateId: string, ctx: Pick<ServiceCon
       )
       .onConflictDoNothing()
       .returning({ id: items.id });
-    if (created.length === 0) return;
+    if (created.length === 0) return [];
     if (tagRows.length) {
       await tx.insert(itemTags).values(created.flatMap((c) => tagRows.map((t) => ({ itemId: c.id, tagId: t.tagId }))));
     }
@@ -102,7 +103,9 @@ export async function materialiseSeries(templateId: string, ctx: Pick<ServiceCon
         .insert(subtasks)
         .values(created.flatMap((c) => checklist.map((s) => ({ itemId: c.id, title: s.title, sortOrder: s.sortOrder }))));
     }
+    return created.map((c) => c.id);
   });
+  await syncItems(createdIds);
 
   const [first] = await db()
     .select({ id: items.id })
@@ -165,7 +168,7 @@ export async function stopRepeating(id: string, ctx: ServiceContext): Promise<{ 
   });
   const after = row.occurrenceOn ?? localDateOf(ctx.now);
 
-  return db().transaction(async (tx) => {
+  const removedIds = await db().transaction(async (tx) => {
     await tx.update(items).set({ deletedAt: ctx.now }).where(eq(items.id, templateId));
     const removed = await tx
       .update(items)
@@ -179,8 +182,10 @@ export async function stopRepeating(id: string, ctx: ServiceContext): Promise<{ 
         ),
       )
       .returning({ id: items.id });
-    return { removed: removed.length };
+    return removed.map((r) => r.id);
   });
+  await syncItems(removedIds);
+  return { removed: removedIds.length };
 }
 
 /**

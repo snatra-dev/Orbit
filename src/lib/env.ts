@@ -6,6 +6,11 @@ import { parseAllowedEmails } from "./allowlist";
  * The only place process.env is read. Server-only: never import from client code.
  * Validated lazily (first use) so lint/typecheck/tests don't need a .env.local.
  */
+/** An optional value where `KEY=` (empty) in .env.local counts as not set. */
+function optional<T extends z.ZodType>(inner: T) {
+  return z.preprocess((v) => (v === "" ? undefined : v), inner.optional());
+}
+
 export const envSchema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   /** Connections per server instance. 1 for the local PGlite test server (it can't multiplex). */
@@ -14,6 +19,16 @@ export const envSchema = z.object({
   BETTER_AUTH_URL: z.url(),
   GOOGLE_CLIENT_ID: z.string().min(1),
   GOOGLE_CLIENT_SECRET: z.string().min(1),
+  /**
+   * Phase 4: Google Calendar/Gmail access goes through a separate Personal-mode Google
+   * project (docs/GOOGLE_SETUP.md). Optional so the app runs without the integration.
+   */
+  GOOGLE_INTEGRATION_CLIENT_ID: optional(z.string()),
+  GOOGLE_INTEGRATION_CLIENT_SECRET: optional(z.string()),
+  /** 32 random bytes, base64. Encrypts stored Google refresh tokens. */
+  ENCRYPTION_KEY: optional(
+    z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 random bytes, base64-encoded"),
+  ),
   ALLOWED_EMAILS: z
     .string()
     .transform((raw) => parseAllowedEmails(raw))

@@ -1,0 +1,226 @@
+import "server-only";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { APP_NAME } from "@/lib/config";
+import { env } from "@/lib/env";
+import { itemToEvent } from "@/lib/gcal/event";
+import { db, schema } from "../db";
+import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient } from "../integrations/google";
+import { calendarClient, forgetCalendarEvents, getConnection, updateConnection, type Connection } from "./google";
+import { getSettings } from "./settings";
+
+/**
+ * Push sync: item → Google Calendar event (CLAUDE.md → "Calendar sync failures must not fail
+ * the item write"). Every item write calls syncItems() with the ids it touched; the sync reads
+ * the row as it is now and creates, updates or deletes the event to match, so calling it
+ * twice is harmless.
+ *
+ * Bookkeeping on the item: gcal_synced_at = the item's updated_at that was last pushed, so
+ * `updated_at > gcal_synced_at` means "changed since". Failures leave gcal_sync_status =
+ * error (or pending when Google access is broken) and syncDirty() retries them (daily tick
+ * from Phase 5, Settings → "Sync now", and after reconnecting).
+ */
+
+const { items } = schema;
+type ItemRow = typeof items.$inferSelect;
+export type SyncOutcome = "skipped" | "created" | "updated" | "deleted" | "unchanged" | "error";
+
+const CONCURRENCY = 4;
+/** Finished items older than this aren't back-filled when connecting. */
+const BACKFILL_DAYS = 30;
+
+/** The live calendar connection with a target calendar, or null (sync off). */
+async function activeCalendar(): Promise<(Connection & { calendarId: string }) | null> {
+  const conn = await getConnection("calendar");
+  if (!conn || conn.status !== "ok" || !conn.calendarId) return null;
+  return conn as Connection & { calendarId: string };
+}
+
+/** Writes sync bookkeeping without bumping updated_at (and only if nobody edited meanwhile). */
+async function record(row: ItemRow, patch: Partial<ItemRow>) {
+  await db()
+    .update(items)
+    .set({ ...patch, updatedAt: row.updatedAt })
+    .where(
+      and(
+        eq(items.id, row.id),
+        // JS dates have millisecond precision, Postgres microseconds.
+        sql`date_trunc('milliseconds', ${items.updatedAt}) = ${row.updatedAt.toISOString()}::timestamptz`,
+      ),
+    );
+}
+
+async function syncRow(
+  row: ItemRow,
+  ctx: { client: CalendarClient; calendarId: string; popups: boolean },
+): Promise<SyncOutcome> {
+  const body = itemToEvent(row, { popups: ctx.popups, appUrl: env().BETTER_AUTH_URL });
+  const { client, calendarId } = ctx;
+  try {
+    if (!body) {
+      if (!row.gcalEventId) {
+        if (row.gcalSyncStatus !== "none") await record(row, { gcalSyncStatus: "none", gcalSyncedAt: row.updatedAt });
+        return "unchanged";
+      }
+      await client.deleteEvent(calendarId, row.gcalEventId);
+      await record(row, {
+        gcalEventId: null,
+        gcalEtag: null,
+        gcalSyncStatus: "none",
+        gcalSyncedAt: row.updatedAt,
+        gcalError: null,
+      });
+      return "deleted";
+    }
+
+    let ref;
+    let outcome: SyncOutcome = "updated";
+    if (row.gcalEventId) {
+      try {
+        ref = await client.updateEvent(calendarId, row.gcalEventId, body);
+      } catch (error) {
+        // Deleted on the calendar side: put it back (the item is the source of truth).
+        if (!(error instanceof GoogleApiError && (error.status === 404 || error.status === 410))) throw error;
+      }
+    }
+    if (!ref) {
+      ref = await client.insertEvent(calendarId, body);
+      outcome = "created";
+    }
+    await record(row, {
+      gcalEventId: ref.id,
+      gcalEtag: ref.etag,
+      gcalSyncStatus: "synced",
+      gcalSyncedAt: row.updatedAt,
+      gcalError: null,
+    });
+    return outcome;
+  } catch (error) {
+    const revoked = error instanceof GoogleAuthRevokedError;
+    const message = error instanceof Error ? error.message : String(error);
+    // Broken access → pending (catches up after reconnecting); anything else → error (retried).
+    await record(row, { gcalSyncStatus: revoked ? "pending" : "error", gcalError: message.slice(0, 500) });
+    if (revoked) throw error;
+    console.error(`Calendar sync failed for item ${row.id}:`, message);
+    return "error";
+  }
+}
+
+/**
+ * Brings these items' calendar events up to date. Never throws: the item write that called
+ * it has already succeeded.
+ */
+export async function syncItems(ids: readonly string[]): Promise<Record<SyncOutcome, number>> {
+  const tally: Record<SyncOutcome, number> = { skipped: 0, created: 0, updated: 0, deleted: 0, unchanged: 0, error: 0 };
+  if (ids.length === 0) return tally;
+  try {
+    const conn = await activeCalendar();
+    if (!conn) {
+      tally.skipped = ids.length;
+      return tally;
+    }
+    const rows = await db().select().from(items).where(inArray(items.id, [...new Set(ids)]));
+    const ctx = { client: calendarClient(), calendarId: conn.calendarId, popups: (await getSettings()).gcalPopups };
+
+    let index = 0;
+    let revoked = false;
+    const worker = async () => {
+      while (index < rows.length && !revoked) {
+        const row = rows[index++]!;
+        try {
+          tally[await syncRow(row, ctx)]++;
+        } catch {
+          revoked = true; // stop: every further call would fail the same way
+          tally.error++;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+    if (tally.error === 0) await updateConnection("calendar", { lastSyncAt: new Date(), lastError: null });
+    else await updateConnection("calendar", { lastError: `${tally.error} item(s) failed to sync; they'll be retried.` });
+  } catch (error) {
+    console.error("Calendar sync failed:", error);
+  }
+  return tally;
+}
+
+/**
+ * Everything that needs pushing: changed since last sync, failed, or never synced (open
+ * items, plus recently finished ones). Used after connecting, by "Sync now" and the tick.
+ */
+export async function syncDirty(ctx: { now: Date }, limit = 500) {
+  if (!(await activeCalendar())) return null;
+  const since = new Date(ctx.now.getTime() - BACKFILL_DAYS * 86_400_000);
+  const anchor = sql`coalesce(${items.dueAt}, ${items.startAt})`;
+  const rows = await db()
+    .select({ id: items.id })
+    .from(items)
+    .where(
+      or(
+        inArray(items.gcalSyncStatus, ["pending", "error"]),
+        and(isNotNull(items.gcalEventId), or(isNull(items.gcalSyncedAt), gt(items.updatedAt, items.gcalSyncedAt))),
+        and(
+          isNull(items.gcalEventId),
+          isNull(items.deletedAt),
+          isNull(items.rrule),
+          sql`${anchor} is not null`,
+          or(isNull(items.gcalSyncedAt), gt(items.updatedAt, items.gcalSyncedAt)),
+          or(inArray(items.status, ["todo", "in_progress"]), sql`${anchor} >= ${since.toISOString()}::timestamptz`),
+        ),
+      ),
+    )
+    .limit(limit);
+  return syncItems(rows.map((r) => r.id));
+}
+
+/** Items whose last push failed (shown in Settings). */
+export async function countSyncFailures(): Promise<number> {
+  const [row] = await db()
+    .select({ n: sql<number>`count(*)::int` })
+    .from(items)
+    .where(and(eq(items.gcalSyncStatus, "error"), isNull(items.deletedAt)));
+  return row?.n ?? 0;
+}
+
+/** Marks every linked event for re-push (e.g. after the pop-up setting changes). */
+export async function markAllEventsDirty() {
+  await db().update(items).set({ gcalSyncStatus: "pending" }).where(isNotNull(items.gcalEventId));
+}
+
+/**
+ * Makes sure the connection has a target calendar: reuses an "Orbit" calendar the account
+ * already owns (e.g. after reconnecting), otherwise creates one.
+ */
+export async function ensureCalendar(): Promise<{ id: string; name: string }> {
+  const conn = await getConnection("calendar");
+  if (!conn) throw new GoogleAuthRevokedError("Google Calendar isn't connected");
+  if (conn.calendarId) return { id: conn.calendarId, name: conn.calendarName ?? APP_NAME };
+  const client = calendarClient();
+  const existing = (await client.listCalendars()).find((c) => c.summary === APP_NAME && c.accessRole === "owner");
+  const target = existing ?? (await client.createCalendar(APP_NAME));
+  await updateConnection("calendar", { calendarId: target.id, calendarName: target.summary });
+  return { id: target.id, name: target.summary };
+}
+
+/** Writable calendars for the "use another calendar" picker. */
+export async function listWritableCalendars() {
+  if (!(await activeCalendar())) return [];
+  const all = await calendarClient().listCalendars();
+  return all.filter((c) => c.accessRole === "owner" || c.accessRole === "writer");
+}
+
+/** Switches the target calendar: moves Orbit's events by deleting them from the old one and re-pushing. */
+export async function chooseCalendar(input: { id: string; name: string }, ctx: { now: Date }) {
+  const conn = await activeCalendar();
+  if (!conn || conn.calendarId === input.id) return;
+  const linked = await db()
+    .select({ eventId: items.gcalEventId })
+    .from(items)
+    .where(isNotNull(items.gcalEventId));
+  const client = calendarClient();
+  for (const { eventId } of linked) {
+    await client.deleteEvent(conn.calendarId, eventId!).catch((e: unknown) => console.error("Old event not removed:", e));
+  }
+  await forgetCalendarEvents();
+  await updateConnection("calendar", { calendarId: input.id, calendarName: input.name, calendarSyncToken: null });
+  await syncDirty(ctx);
+}
