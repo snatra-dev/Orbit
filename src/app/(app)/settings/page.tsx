@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Page } from "@/components/page";
 import { InstallAppButton } from "@/components/pwa/install-button";
 import { AreasEditor } from "@/components/settings/areas-editor";
+import { ClaudeSettings } from "@/components/settings/claude-settings";
 import { GoogleCalendarSettings } from "@/components/settings/google-calendar";
 import { NotificationDevices } from "@/components/settings/notification-devices";
 import { ReminderSettings } from "@/components/settings/reminder-settings";
@@ -10,7 +11,9 @@ import { TelegramSettings } from "@/components/settings/telegram-settings";
 import { env } from "@/lib/env";
 import { APP_NAME } from "@/lib/config";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { requireUserOrRedirect } from "@/server/auth";
+import { mcpResource, requireUserOrRedirect } from "@/server/auth";
+import { listApiTokens } from "@/server/services/api-tokens";
+import { listConnectedApps } from "@/server/services/connected-apps";
 import { listArchivedAreas, listAreas } from "@/server/services/areas";
 import { countSyncFailures } from "@/server/services/calendar-sync";
 import { listDevices } from "@/server/services/devices";
@@ -57,6 +60,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     countSyncFailures(),
     listDevices(),
   ]);
+  const [apps, tokens] = [await listConnectedApps(user.id), await listApiTokens()];
   const e = env();
   const pushKey = e.NEXT_PUBLIC_VAPID_PUBLIC_KEY && e.VAPID_PRIVATE_KEY && e.VAPID_SUBJECT ? e.NEXT_PUBLIC_VAPID_PUBLIC_KEY : null;
   const googleResult = (await searchParams).google;
@@ -134,6 +138,30 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
               failedItems={failedItems}
               result={typeof googleResult === "string" ? googleResult : null}
               appName={APP_NAME}
+            />
+          </div>
+        </Section>
+
+        <Section title="Claude" description="Let Claude add and manage your items (MCP connector).">
+          <div id="claude" className="scroll-mt-20">
+            <ClaudeSettings
+              mcpUrl={mcpResource()}
+              isPublic={e.BETTER_AUTH_URL.startsWith("https://")}
+              appName={APP_NAME}
+              apps={apps.map((a) => ({
+                id: a.id,
+                name: a.name,
+                host: a.uri ? new URL(a.uri).host : null,
+                connectedAt: (a.connectedAt ?? new Date()).toISOString(),
+                lastUsedAt: a.lastUsedAt ? new Date(a.lastUsedAt).toISOString() : null,
+              }))}
+              tokens={tokens.map((t) => ({
+                id: t.id,
+                name: t.name,
+                displayPrefix: t.displayPrefix,
+                lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
+                createdAt: t.createdAt.toISOString(),
+              }))}
             />
           </div>
         </Section>

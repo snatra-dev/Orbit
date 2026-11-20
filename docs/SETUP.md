@@ -286,3 +286,56 @@ Until then, a button tap under a reminder only takes effect the next time you pr
 | "Not received yet" | The code wasn't sent yet, was mistyped, or is older than 15 minutes. Press Link Telegram again |
 | Linking fails after deploying | A webhook is set, so polling can't see messages. Press **Connect buttons (webhook)** and send the code again |
 | Test says it couldn't send | You blocked or deleted the bot chat. Open it, press Start, link again |
+
+---
+
+## Phase 6 — Claude (MCP connector)
+
+Claude can read and manage your Orbit items through a *connector*. Orbit acts as its own
+sign-in server: Claude asks for access, you sign in (if needed) and press **Allow** on Orbit's
+consent screen, and Claude gets a token that works only for Orbit's connector. Nothing new
+goes in `.env.local`.
+
+### Claude Code (works now, on this computer)
+
+With `npm run dev` running, in any terminal:
+
+```powershell
+claude mcp add --transport http orbit http://localhost:3000/api/mcp
+```
+
+Start `claude`, type `/mcp`, choose **orbit** → **Authenticate**. A browser opens Orbit's
+consent screen → **Allow**. Then ask, e.g., "What's due this week?" or "Add DBMS assignment
+due next Friday 11:59pm, academics, high priority".
+
+If the sign-in doesn't work, use a personal token instead: Settings → **Claude** → **Create
+token** (copy it, it's shown once), then:
+
+```powershell
+claude mcp remove orbit
+claude mcp add --transport http orbit http://localhost:3000/api/mcp --header "Authorization: Bearer <token>"
+```
+
+### Claude on the web, desktop and phone (after deploying, Phase 8)
+
+Claude's apps reach Orbit from Anthropic's servers, so they need the public https address.
+Once deployed:
+
+1. Claude → **Customize → Connectors → Add → Add custom connector**.
+2. Name: `Orbit`. URL: `https://<your-app>.vercel.app/api/mcp` (Settings → Claude shows the
+   exact address with a copy button).
+3. **Add**, then **Connect**. Sign in to Orbit if asked, check the consent screen, **Allow**.
+4. The connector then works in Claude on the web, the desktop app and the phone app.
+
+To remove access: Settings → Claude → **Connected apps** → **Disconnect** (immediate), or
+remove the connector in Claude.
+
+### If something goes wrong
+
+| Symptom | Likely cause |
+|---|---|
+| Claude says it couldn't connect / no sign-in window | Claude.ai needs the deployed https URL; for local use, use Claude Code |
+| Consent screen says "This request isn't valid any more" | The request took longer than a few minutes; start connecting again |
+| "That Google account isn't allowed" | You signed in with an account that isn't in `ALLOWED_EMAILS` |
+| Tool calls fail with 403 | The app was disconnected in Settings, or the account was removed from `ALLOWED_EMAILS`; connect again |
+| A personal token gets 401 | It was revoked, or copied incompletely; create a new one |

@@ -11,7 +11,7 @@ const tables = (Object.values(schema) as unknown[]).filter(
 describe("database schema", () => {
   it("includes the auth and core tables", () => {
     const names = tables.map((t) => getTableConfig(t).name).sort();
-    expect(names).toEqual(["account", "areas", "google_connections", "item_tags", "items", "push_subscriptions", "reminder_log", "reminder_runs", "session", "settings", "subtasks", "tags", "user", "verification"]);
+    expect(names).toEqual(["account", "api_tokens", "areas", "google_connections", "item_tags", "items", "jwks", "oauth_access_token", "oauth_client", "oauth_client_assertion", "oauth_client_resource", "oauth_consent", "oauth_refresh_token", "oauth_resource", "push_subscriptions", "reminder_log", "reminder_runs", "session", "settings", "subtasks", "tags", "user", "verification"]);
   });
 
   // Defence in depth: with RLS on and no policies, Supabase's public API returns nothing.

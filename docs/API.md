@@ -38,8 +38,9 @@ Item detail opens as a sheet over the current view, not a separate page. Any vie
 
 Saving/removing push subscriptions is a server action (`savePushSubscriptionAction`, `removeDeviceAction`), not a route.
 | `POST /api/telegram/webhook` | `X-Telegram-Bot-Api-Secret-Token` | Link code + bot commands | 5 |
-| `ALL /api/mcp` | OAuth access token or `api_tokens` bearer | MCP Streamable HTTP (stateless) | 6 |
-| `GET /.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server` | public | MCP auth discovery | 6 |
+| `GET/POST/DELETE /api/mcp` | OAuth access token (JWT, audience = this URL, user re-checked against the allowlist, app must still have consent) or `Bearer orbit_…` personal token | MCP Streamable HTTP via `@modelcontextprotocol/server` v2 `createMcpHandler` (2026-07-28 + stateless 2025 fallback). No/invalid token → 401 `WWW-Authenticate: Bearer resource_metadata=…` | 6 |
+| `GET /.well-known/[...path]` | public | Passes to Better Auth: `oauth-protected-resource[/api/mcp]` (RFC 9728), `oauth-authorization-server/api/auth` (RFC 8414). OIDC discovery is at `/api/auth/.well-known/openid-configuration` | 6 |
+| `/oauth/consent` (page) | session + allowlist | Consent screen; Allow/Deny post to `/api/auth/oauth2/consent` with the signed request | 6 |
 
 Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }`, no stack traces, rate limiting on the public-facing ones in Phase 8.
 
@@ -48,6 +49,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 - **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. `snoozeItemAction(id, until?)` (Phase 3; default tomorrow, `null` clears). **areas** (`src/server/actions/areas.ts`) — `createAreaAction`, `updateAreaAction` (name/#tag/colour/icon), `moveAreaAction`, `archiveAreaAction`, `restoreAreaAction`
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
 - **reminders** (`src/server/actions/reminders.ts`) — `saveReminderSettingsAction` (time, combined, push on/off, rule constants), `sendTestNotificationAction`, `savePushSubscriptionAction`, `removeDeviceAction`, `getItemRemindersAction(id)` (mode, config, next dates), `setItemRemindersAction({ id, mode, daysBefore? })`. The rule preview in Settings runs the pure schedule function in the browser. Telegram (5b): `startTelegramLinkAction` (code + t.me link), `checkTelegramLinkAction` (poll getUpdates, local dev), `unlinkTelegramAction`, `sendTestTelegramAction`, `setTelegramChannelAction(on)`, `registerTelegramWebhookAction` (https only)
+- **claude** (`src/server/actions/claude.ts`) — `createApiTokenAction(name)` (returns the token once), `revokeApiTokenAction(id)`, `disconnectOAuthAppAction(consentId)` (revokes refresh tokens + deletes consent)
 - **calendar** (`src/server/actions/google.ts`) — `disconnectCalendarAction`, `setCalendarPopupsAction(on)`, `syncCalendarNowAction` (pull, then push), `setCalendarImportAction(on)`, `setShowGoogleEventsAction(on)`, `listCalendarsAction`, `chooseCalendarAction({id,name})`, `useOrbitCalendarAction`. Push sync itself is not an action: every item write calls `syncItems(ids)` in `src/server/services/calendar-sync.ts`
 - **gmail / candidates** — `scanNow`, `approveCandidate(id, edits?)`, `mergeCandidate(id, itemId)`, `rejectCandidate`, filter CRUD
 - **settings / devices** — `updateSettings`, `revokeSession`, `rotateMcpToken`, `startTelegramLink`
@@ -56,24 +58,23 @@ Reads happen in Server Components by calling service query functions directly (`
 
 ## MCP tools (Phase 6)
 
-Server name `orbit`. Dates accept ISO 8601 **or** natural language ("next Friday 5pm", "tomorrow"), resolved in Asia/Kolkata by the same parser as quick add; ambiguous dates return an error asking for clarification rather than guessing. Every tool returns a compact JSON result plus a one-line human summary. Tool descriptions must include examples and the list of area slugs.
+Defined in `src/server/mcp/tools.ts` (`createOrbitServer`), all over the same services as the UI with `ctx.source = "claude"`. Dates accept natural language or ISO, resolved in IST (`src/lib/mcp/when.ts`, reusing the quick-add parser). Results are JSON text; service `ValidationError`/`NotFoundError` become tool errors (`isError`) with a readable message.
 
-| Tool | Input | Does |
+| Tool | Input | Notes |
 |---|---|---|
-| `list_areas` | — | Areas with slug, name, description of what belongs there. Call first if unsure where something goes |
-| `add_task` | `title`, `due?`, `area?` (slug), `priority?` (1–3), `notes?`, `tags?`, `subtasks?`, `links?`, `recurrence?` | Creates a task (+ calendar event + reminders). Horizon is derived from `due`; no parameter needed |
-| `add_event` | `title`, `start`, `end?`, `all_day?`, `area?`, `notes?`, `tags?`, `links?`, `recurrence?` | Creates an event |
-| `list_items` | `horizon?`, `area?`, `status?` (default open), `type?`, `from?`, `to?`, `query?`, `limit?` | Filtered list |
-| `get_upcoming` | `days` (default 7) | Overdue + everything due in the next N days, sorted |
-| `update_item` | `id`, any editable field, `horizon_pin?` | Partial update |
-| `complete_item` | `id` | Marks done |
-| `delete_item` | `id` | Soft delete (recoverable for 30 days — say so in the result) |
-| `set_reminders` | `id`, `mode` (`auto` / `custom` / `daily_from` / `off`), `days_before?`, `from_days_before?` | Returns the resulting upcoming reminder dates |
-| `get_review_inbox` | `limit?` | Pending Gmail candidates with snippet and source |
-| `approve_candidate` | `id`, optional field edits | Creates the item |
-| `reject_candidate` | `id` | |
+| `list_areas` | — | slugs + names (read-only) |
+| `add_task` | `title`, `due?`, `area?` (slug), `priority?` 1–3, `notes?`, `tags?`, `checklist?`, `links?`, `repeat?` | creates item + calendar event + reminders |
+| `add_event` | `title`, `start` (may be a range), `end?`, `area?`, `priority?`, `notes?`, `tags?`, `repeat?` | |
+| `list_items` | `status?` open/done/all, `horizon?` today/week/month/long/none, `area?`, `from?`, `to?`, `query?`, `limit?` | read-only |
+| `get_upcoming` | `days?` (default 7) | overdue + next N days (read-only) |
+| `get_item` | `id` | full details + next reminder dates (read-only) |
+| `update_item` | `id` + any of `title, due, start, end, area, priority, notes, status, tags, horizon_pin` | null clears due/area/notes/end |
+| `complete_item` | `id` | |
+| `delete_item` | `id` | soft delete; destructive hint |
+| `set_reminders` | `id`, `mode` auto/custom/daily_from/off, `days_before?`, `from_days_before?` | returns next dates |
+| Phase 7 | `get_review_inbox`, `approve_candidate`, `reject_candidate` | Gmail review inbox |
 
-Items created here get `source = 'claude'`. `list_items` / `get_upcoming` results include `id`s so follow-up calls can reference them; when a title is ambiguous Claude should list first, then act.
+Server instructions (sent on initialize) explain IST, areas, task vs event, and that adds create calendar events and reminders.
 
 ## Scheduler tick (what `/api/cron/tick` does, in order)
 

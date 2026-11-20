@@ -266,3 +266,19 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   failureCount: integer("failure_count").notNull().default(0),
   ...timestamps,
 }).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Phase 6: MCP bearer tokens (fallback to OAuth, e.g. for Claude Code)
+// ---------------------------------------------------------------------------
+
+/** Personal access tokens for /api/mcp. Only a SHA-256 hash is stored; the token is shown once. */
+export const apiTokens = pgTable("api_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  /** First characters, to recognise a token in Settings. */
+  displayPrefix: text("display_prefix").notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  ...timestamps,
+}).enableRLS();

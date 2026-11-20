@@ -1,17 +1,27 @@
 import "server-only";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { mcp } from "@better-auth/mcp";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
+import { jwt } from "better-auth/plugins";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { isAllowedEmail } from "@/lib/allowlist";
+import { MCP_CLIENT_ORIGINS, MCP_PATH } from "@/lib/config";
 import { env } from "@/lib/env";
 import { db, schema } from "./db";
 import { UnauthorizedError } from "./errors";
 
 const DAY = 60 * 60 * 24;
+
+/** The MCP server's canonical URL: the OAuth resource / token audience (RFC 8707, RFC 9728). */
+export function mcpResource(): string {
+  return `${env().BETTER_AUTH_URL.replace(/\/$/, "")}${MCP_PATH}`;
+}
 
 function create() {
   const e = env();
@@ -45,7 +55,24 @@ function create() {
         },
       },
     },
-    plugins: [nextCookies()], // must stay last
+    // The JWT plugin's own /token endpoint would clash with OAuth; access tokens come from /oauth2/token.
+    disabledPaths: ["/token"],
+    plugins: [
+      // Phase 6: Orbit as the OAuth 2.1 authorization server for its MCP endpoint (Claude connectors).
+      jwt({ disableSettingJwtHeader: true }),
+      mcp({
+        loginPage: "/sign-in",
+        consentPage: "/oauth/consent",
+        resource: mcpResource(),
+      }),
+      // Claude identifies itself with a Client ID Metadata Document; no open client registration.
+      cimd({
+        fetchClientMetadataResource,
+        metadataProfile: "mcp-2026-07-28",
+        isMetadataDocumentUrlAllowed: (url) => MCP_CLIENT_ORIGINS.includes(new URL(url).origin),
+      }),
+      nextCookies(), // must stay last
+    ],
   });
 }
 

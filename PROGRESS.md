@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–5 are complete and committed (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 6 — Claude / MCP (`/api/mcp`, tools over the services, OAuth via Better Auth's MCP/OAuth-provider plugin + bearer token for Claude Code). Verify the Better Auth plugin and `mcp-handler` APIs against current docs first. The optional reminder email is part of Phase 7 (Gmail send). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–6 are complete and committed. Phase 6 = Claude/MCP: `/api/mcp` with 10 tools over the services, Orbit as its own OAuth server for Claude's connector (CIMD, consent screen, refresh tokens, immediate disconnect), personal tokens for Claude Code, Settings → Claude. Phases 1–5 (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 7 — Gmail extraction (read-only connect with the integration account, cursor scan, heuristic + optional LLM extractor, Review inbox with approve/edit/merge/reject + duplicate detection, the three inbox MCP tools, digest email, and the optional daily reminder email via `gmail.send`). Check the Gmail API docs first (scopes: `gmail.readonly`, `gmail.send` are restricted — fine under Personal mode). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -16,9 +16,21 @@ Last updated: 2026-11-20
 - [x] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
 - [x] **5a. Reminders** — schedule approved (2026-11-20, as is); schedule function + tests; daily run; tick endpoint; pg_cron instructions + Vercel backup crons; web push; Settings UI; test button; per-item overrides.
 - [x] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
-- [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
+- [x] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, connector instructions (`docs/SETUP.md` → Phase 6; README in Phase 8), end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 6 — what exists now
+
+- Packages: better-auth 1.7.21 → 1.7.26 (patch), `@better-auth/oauth-provider`, `@better-auth/mcp`, `@better-auth/cimd` (all 1.7.26), `@modelcontextprotocol/server` 2.4.0. No `mcp-handler`.
+- Auth server (`src/server/auth.ts`): `jwt()`, `mcp()` (resource = `<app>/api/mcp`, login `/sign-in`, consent `/oauth/consent`), `cimd()` restricted to `MCP_CLIENT_ORIGINS` (claude.ai, claude.com). Migrations `0004_oauth_provider.sql` (jwks + oauth_* tables, RLS) and `0005_api_tokens.sql`.
+- Discovery: `src/app/.well-known/[...path]/route.ts` → Better Auth (PRM at `/.well-known/oauth-protected-resource/api/mcp`, AS metadata at `/.well-known/oauth-authorization-server/api/auth`). Advertises CIMD, `none` client auth, S256, `offline_access`; no registration endpoint.
+- Sign-in carries the OAuth request (`oauthProviderClient()` in `src/lib/auth-client.ts`; `proxy.ts` allows `/sign-in?sig=…`). Consent page `src/app/(auth)/oauth/consent` (client name/host, what it can do, Allow/Deny).
+- `/api/mcp` (`src/app/api/mcp/route.ts`): personal token or Better Auth JWT (signature/issuer/audience/expiry) + allowlist + consent re-check. Tools (`src/server/mcp/tools.ts`): list_areas, add_task, add_event, list_items, get_upcoming, get_item, update_item, complete_item, delete_item, set_reminders. Dates via `src/lib/mcp/when.ts`.
+- Settings → Claude: connector address + steps, Claude Code command, connected apps (Disconnect = revoke refresh tokens + delete consent, immediate), personal tokens (create once-shown, revoke).
+- Tests: 190 unit/service (+ date reader, tokens) + 20 Playwright (personal-token tool round trip incl. errors and revoke; full OAuth: consent → code + PKCE → token → tools → refresh rotation → disconnect → 403 / refresh refused; Deny → access_denied; discovery docs). Vitest limited to 4 workers (PGlite start-up aborts under load).
+
+Verified: lint, typecheck, unit tests (4 clean runs in a row), Playwright, production build; discovery documents and 401 challenge with curl; screenshots of the consent page (phone) and Settings → Claude. **Not verified:** a real Claude connector (claude.ai needs the deployed https URL; Claude Code against localhost needs the user's machine and `claude` CLI) and CIMD fetching of Claude's real metadata document.
 
 ## Phase 5b — what exists now
 
@@ -114,6 +126,14 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 6 (details in `CLAUDE.md`)
+
+- Better Auth's dedicated `@better-auth/mcp` + `@better-auth/cimd` (official, same version) instead of the old `mcp()` plugin; CIMD only, dynamic client registration off, client metadata only fetched from claude.ai / claude.com.
+- `@modelcontextprotocol/server`'s own `createMcpHandler` instead of `mcp-handler`.
+- Disconnect is immediate: the MCP route requires a live consent for the token's app, not just a valid JWT.
+- Personal tokens kept as a fallback for Claude Code/scripts (hashed, shown once).
+- No inbox tools yet (Phase 7 adds them with the inbox).
 
 ## Decisions made in Phase 5b
 
@@ -226,6 +246,10 @@ Phase 5 (reminders) — click-by-click in `docs/SETUP.md` → Phase 5:
 Phase 5b (optional Telegram) — `docs/SETUP.md` → Phase 5b:
 - [ ] Create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` in `.env.local`, link it from Settings.
 - [ ] After deploying: `TELEGRAM_WEBHOOK_SECRET` in Vercel, then Settings → Connect buttons (webhook).
+
+Phase 6 (Claude) — `docs/SETUP.md` → Phase 6:
+- [ ] Optional now: `claude mcp add --transport http orbit http://localhost:3000/api/mcp`, then `/mcp` → Authenticate → Allow.
+- [ ] After deploying: Claude → Customize → Connectors → Add custom connector with the https address.
 
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 
