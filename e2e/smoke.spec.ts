@@ -27,6 +27,8 @@ test("quick add, edit with a checklist, complete with undo", async ({ page }) =>
   await page.getByRole("textbox", { name: "Add a step" }).fill("Outline");
   await page.getByRole("textbox", { name: "Add a step" }).press("Enter");
   await expect(page.getByText("0 of 1 done")).toBeVisible();
+  // The checklist shows the step at once and saves it in the background: let the save land.
+  await page.waitForLoadState("networkidle");
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Step 1" })).toHaveValue("Outline");
   await page.keyboard.press("Escape");
@@ -57,4 +59,20 @@ test("command palette adds a repeating item and navigates", async ({ page }) => 
   await page.goto(`/list?q=${encodeURIComponent(title)}`);
   // Eight weeks of Wednesdays were created as separate items.
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: title })).toHaveCount(8);
+});
+
+anonymous("security headers are set and the framework isn't advertised", async ({ request }) => {
+  const res = await request.get("/sign-in");
+  const h = res.headers();
+  expect(h["x-frame-options"]).toBe("DENY");
+  expect(h["x-content-type-options"]).toBe("nosniff");
+  expect(h["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(h["x-powered-by"]).toBeUndefined();
+});
+
+test("unknown pages get the friendly 404", async ({ page }) => {
+  const res = await page.goto("/definitely-not-a-page");
+  expect(res?.status()).toBe(404);
+  await expect(page.getByRole("heading", { name: "Nothing here" })).toBeVisible();
 });

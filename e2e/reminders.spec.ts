@@ -17,6 +17,7 @@ anonymous("the tick endpoint needs the shared secret and is safe to repeat", asy
 
 test("Settings: reminder time, live preview of the rule, notifications panel", async ({ page }) => {
   await page.goto("/settings");
+  await page.waitForLoadState("networkidle");
   const reminders = page.locator("section", { has: page.getByRole("heading", { name: "Reminders" }) });
   await expect(reminders.getByLabel("Time of the daily reminder")).toHaveValue(/^\d\d:\d\d$/);
 

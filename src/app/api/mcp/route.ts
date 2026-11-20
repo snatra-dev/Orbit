@@ -5,6 +5,7 @@ import { isAllowedEmail } from "@/lib/allowlist";
 import { env } from "@/lib/env";
 import { auth, mcpResource } from "@/server/auth";
 import { db, schema } from "@/server/db";
+import { limitRequest } from "@/lib/rate-limit";
 import { createOrbitServer } from "@/server/mcp/tools";
 import { TOKEN_PREFIX, verifyApiToken } from "@/server/services/api-tokens";
 import { hasConsent } from "@/server/services/connected-apps";
@@ -31,6 +32,8 @@ async function isAllowedUser(userId: unknown): Promise<boolean> {
 }
 
 async function handle(request: Request): Promise<Response> {
+  const limited = limitRequest(request, "mcp", 120);
+  if (limited) return limited;
   const authorization = request.headers.get("authorization") ?? "";
   const presented = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
 

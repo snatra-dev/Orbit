@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
+import { limitRequest } from "@/lib/rate-limit";
 import { runTick } from "@/server/services/tick";
 
 /**
@@ -21,6 +22,9 @@ function authorised(request: NextRequest): boolean {
 }
 
 async function handle(request: NextRequest) {
+  // The schedulers call it every 15 min; anything far above that is someone guessing the secret.
+  const limited = limitRequest(request, "tick", 20);
+  if (limited) return limited;
   if (!env().CRON_SECRET) {
     return NextResponse.json({ error: "CRON_SECRET is not set" }, { status: 503 });
   }

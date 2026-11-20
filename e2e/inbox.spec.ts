@@ -3,6 +3,7 @@ import { expect, test } from "./fixtures";
 test("Review inbox: approve, edit then approve, dismiss with undo", async ({ page }, testInfo) => {
   const p = testInfo.project.name; // each project has its own seeded suggestions
   await page.goto("/inbox");
+  await page.waitForLoadState("networkidle");
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { name: "Review inbox" })).toBeVisible();
   const card = (title: string) => main.getByRole("listitem").filter({ hasText: `${title} (${p})` });
@@ -45,6 +46,7 @@ test("Review inbox: approve, edit then approve, dismiss with undo", async ({ pag
 
 test("Settings shows the Gmail connection and filter rules", async ({ page }) => {
   await page.goto("/settings#gmail");
+  await page.waitForLoadState("networkidle");
   const gmail = page.locator("section", { has: page.getByRole("heading", { name: "Gmail", exact: true }) });
   await expect(gmail).toContainText("Connected as e2e.inbox@example.com");
   const value = `club${Date.now()}.example.org`;

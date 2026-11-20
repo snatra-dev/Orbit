@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { limitRequest } from "@/lib/rate-limit";
 import { requireUser } from "@/server/auth";
 import { NotFoundError, UnauthorizedError, ValidationError } from "@/server/errors";
 import { setStatus, snoozeItem } from "@/server/services/items";
@@ -11,6 +12,8 @@ import { setStatus, snoozeItem } from "@/server/services/items";
 const bodySchema = z.object({ itemId: z.uuid(), action: z.enum(["done", "snooze"]) });
 
 export async function POST(request: NextRequest) {
+  const limited = limitRequest(request, "push-action", 30);
+  if (limited) return limited;
   try {
     await requireUser();
     const parsed = bodySchema.safeParse(await request.json().catch(() => null));

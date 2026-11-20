@@ -26,6 +26,7 @@ async function tool(request: APIRequestContext, token: string, name: string, arg
 
 async function createToken(page: Page, name: string): Promise<string> {
   await page.goto("/settings#claude");
+  await page.waitForLoadState("networkidle");
   const claude = page.locator("section", { has: page.getByRole("heading", { name: "Claude" }) });
   await claude.getByLabel("Token name").fill(name);
   await claude.getByRole("button", { name: "Create token" }).click();
@@ -72,6 +73,7 @@ test("personal token: Claude's tools go through the same services as the app", a
 
   // Revoked tokens stop working at once.
   await page.goto("/settings#claude");
+  await page.waitForLoadState("networkidle");
   page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: /^Revoke Claude Code/ }).first().click();
   await expect(page.getByText("Token revoked")).toBeVisible();
@@ -158,6 +160,7 @@ test("OAuth: consent, code + PKCE, MCP call, refresh, disconnect", async ({ page
   // Disconnect in Settings: the remaining access token stops working immediately.
   await page.unroute("http://127.0.0.1:3999/**");
   await page.goto("/settings#claude");
+  await page.waitForLoadState("networkidle");
   page.once("dialog", (d) => d.accept());
   await page
     .locator("li", { hasText: "E2E connector" })

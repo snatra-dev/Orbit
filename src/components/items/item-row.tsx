@@ -75,7 +75,12 @@ export function ItemRow({ item }: { item: ItemView }) {
   const { complete, remove, pin, snooze } = useItemActions();
   const coarse = useCoarsePointer();
   // Optimistic tick: the row strikes through at once, the list refreshes after the save.
-  const [ticked, setTicked] = useState(false);
+  // It's remembered for the item version it was made on only, so any newer data from the
+  // server (the saved tick, or an Undo) replaces it — a stale tick can't stick.
+  const version = new Date(item.updatedAt).getTime();
+  const [tickedOn, setTickedOn] = useState<number | null>(null);
+  const ticked = tickedOn === version;
+  const setTicked = (on: boolean) => setTickedOn(on ? version : null);
   const done = ticked || item.status === "done";
   const open = item.status === "todo" || item.status === "in_progress";
   const label = dateLabel(item, now);

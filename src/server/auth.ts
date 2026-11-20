@@ -38,6 +38,9 @@ function create() {
         prompt: "select_account",
       },
     },
+    // Sign-in, OAuth token and consent endpoints: 60 requests/min per IP (stricter built-in
+    // rules for sign-in paths still apply). In memory: best-effort per server instance.
+    rateLimit: { window: 60, max: 60 }, // Better Auth enables it in production only
     session: {
       expiresIn: 90 * DAY, // long-lived: two personal devices
       updateAge: DAY, // sliding refresh, at most once a day

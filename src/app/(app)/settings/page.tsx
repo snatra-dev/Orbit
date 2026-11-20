@@ -21,7 +21,7 @@ import { listDevices } from "@/server/services/devices";
 import { listGmailFilters } from "@/server/services/gmail";
 import { isLlmAvailable, llmUsageToday } from "@/server/services/llm-extractor";
 import { getConnection, isGoogleConfigured } from "@/server/services/google";
-import { constantsOf } from "@/server/services/reminders";
+import { constantsOf, recentRuns } from "@/server/services/reminders";
 import { getSettings } from "@/server/services/settings";
 import { SignOutButton } from "./sign-out-button";
 
@@ -65,6 +65,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   ]);
   const [apps, tokens] = [await listConnectedApps(user.id), await listApiTokens()];
   const gmail = await getConnection("gmail");
+  const [lastRun] = await recentRuns(1);
   const gmailFilters = await listGmailFilters();
   const aiUsage = isLlmAvailable() ? await llmUsageToday(new Date()) : null;
   const e = env();
@@ -99,6 +100,13 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             gmailConnected={gmail?.status === "ok"}
             constants={constantsOf(settings)}
           />
+          <p className="mt-4 border-t pt-4 text-xs text-muted-foreground">
+            {lastRun
+              ? `Last daily run: ${new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(lastRun.startedAt)} · ${lastRun.status === "done" ? "done" : lastRun.status === "failed" ? "failed, will retry" : "running"}${
+                  lastRun.summary && typeof lastRun.summary.items === "number" ? ` · ${lastRun.summary.items} item${lastRun.summary.items === 1 ? "" : "s"}` : ""
+                }${lastRun.summary && typeof lastRun.summary.note === "string" ? ` · ${lastRun.summary.note}` : ""}`
+              : "No daily run yet. Once the scheduler is set up (docs/SETUP.md, Phase 5), the last run shows here."}
+          </p>
         </Section>
 
         <Section title="Notifications" description="Each phone or laptop you want reminders on. Turn it on from that device.">

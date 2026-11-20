@@ -382,3 +382,125 @@ To turn it on:
 
 Turning it off (or removing the key) switches straight back to the free extractor. What it
 finds still waits in the Review inbox like everything else.
+
+---
+
+## Phase 8 — going live
+
+This puts Orbit on a public https address (for example `https://orbit-yourname.vercel.app`) so
+it works on your phone, Claude can reach it, and reminders run on their own. Everything here
+is free.
+
+The address is public, but only accounts in `ALLOWED_EMAILS` can sign in; everyone else sees
+the sign-in page and is refused.
+
+Do the earlier phases locally first: at least Phase 1 (Supabase and sign-in working on
+`localhost:3000`).
+
+### 1. Put the code on GitHub (private)
+
+GitHub stores the code; Vercel builds the app from it.
+
+1. Create a free account at <https://github.com> (your personal Gmail is a good choice).
+2. **+** (top right) → **New repository** → name `orbit` → choose **Private** → leave "Add a
+   README" unticked → **Create repository**.
+3. In a terminal in `C:\dev\orbit`, using the address GitHub shows (`https://github.com/<you>/orbit.git`):
+
+   ```powershell
+   git remote add origin https://github.com/<you>/orbit.git
+   ```
+
+   ```powershell
+   git push -u origin main
+   ```
+
+   A browser window asks you to sign in to GitHub the first time.
+
+`.env.local` is never uploaded (it's in `.gitignore`), so your secrets stay on your laptop.
+
+### 2. Create the Vercel project
+
+1. <https://vercel.com> → **Sign up** with **Continue with GitHub** → Hobby (free).
+2. **Add New → Project** → **Import** the `orbit` repository. If Vercel asks, allow it to access
+   that repository.
+3. Framework: **Next.js** (detected). Leave the build settings alone.
+4. Open **Environment Variables** and add the values from your `.env.local`, one by one. **Change
+   these two:**
+
+   | Name | Value |
+   |---|---|
+   | `BETTER_AUTH_URL` | `https://<project-name>.vercel.app` (shown after the first deploy; you can edit it then) |
+   | `DATABASE_URL` | the Supabase **Transaction pooler** URI (same as in `.env.local`) |
+
+   Copy the rest as they are: `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+   `ALLOWED_EMAILS`, `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`,
+   `ENCRYPTION_KEY` (**exactly** the same, or saved Google connections stop working),
+   `CRON_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, and the
+   optional Telegram / Anthropic ones if you use them. Add `TELEGRAM_WEBHOOK_SECRET` if you use
+   Telegram (see Phase 5b, step 4).
+5. **Deploy**. When it finishes, note the address. If it differs from what you put in
+   `BETTER_AUTH_URL`, fix that variable (**Settings → Environment Variables**), then
+   **Deployments → ⋯ → Redeploy**.
+
+From now on, every `git push` deploys automatically.
+
+### 3. Tell Google about the new address
+
+Both Google clients need the production callback, as well as the localhost one:
+
+1. **Sign-in project** (from Phase 1): <https://console.cloud.google.com/auth/clients> → your
+   client → **Authorised redirect URIs** → **Add URI** →
+   `https://<project-name>.vercel.app/api/auth/callback/google` → **Save**.
+2. **Integrations project** (Personal mode, Phase 4): same page in that project → add
+   `https://<project-name>.vercel.app/api/google/callback` → **Save**.
+
+Changes can take a few minutes.
+
+### 4. Make sure the database is up to date
+
+Production uses the same Supabase database as your laptop. Apply any new migrations from the
+laptop (safe to run any number of times):
+
+```powershell
+npm run db:migrate
+```
+
+### 5. First visit
+
+1. Open `https://<project-name>.vercel.app` → **Continue with Google** → you land on Today.
+2. Settings → **Google Calendar** and **Gmail** show your existing connections, because they live
+   in the database. If either says "Reconnect", press it.
+
+### 6. Phone
+
+1. On your Android phone, open the address in **Chrome** → sign in.
+2. Chrome menu → **Install app**.
+3. Open Orbit from the home screen → Settings → **Notifications** → **Turn on notifications
+   here** → **Send test notification**.
+4. Set Chrome's battery use to **Unrestricted** (Settings → Apps → Chrome → Battery).
+
+### 7. Turn on the scheduler
+
+Follow **Phase 5 → 4. The scheduler**: the Supabase `pg_cron` job (every 15 minutes, using
+your `https://…vercel.app/api/cron/tick` address and `CRON_SECRET`). Vercel's two backup runs
+a day are already set up by `vercel.json`.
+
+Check it the next morning: Settings → Reminders shows the reminder arrived, and in Supabase
+`select * from cron.job_run_details order by start_time desc limit 5;` lists the runs.
+
+### 8. Telegram and Claude
+
+- **Telegram** (if used): Settings → Telegram → **Connect buttons (webhook)**.
+- **Claude:** Settings → Claude shows the connector address. Add it in Claude → **Customize →
+  Connectors → Add custom connector** (Phase 6).
+
+### If something goes wrong
+
+| Symptom | Likely cause |
+|---|---|
+| The deploy fails at "Invalid environment variables" | A variable is missing or mistyped in Vercel; the build log names it |
+| `redirect_uri_mismatch` on sign-in | Step 3.1: the production callback isn't in the sign-in client |
+| Google Calendar/Gmail say "Reconnect" right after deploying | `ENCRYPTION_KEY` in Vercel isn't identical to the one in `.env.local` |
+| Pages are slow or time out | `DATABASE_URL` isn't the **pooler** URI (port 6543), or the Supabase project is paused (Supabase → Restore project) |
+| No reminder arrives | The scheduler isn't set up (step 7), notifications aren't on for the device, or the reminder time hasn't passed |
+| Errors show "Error reference: …" | Vercel → the project → **Logs**, search for that reference |

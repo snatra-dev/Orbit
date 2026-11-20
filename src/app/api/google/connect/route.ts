@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
+import { limitRequest } from "@/lib/rate-limit";
 import { getUser } from "@/server/auth";
 import { buildAuthUrl, CALENDAR_SCOPES, GMAIL_SCOPES, OAUTH_COOKIE } from "@/server/integrations/google";
 import { getConnection, isGoogleConfigured, oauthClient } from "@/server/services/google";
@@ -12,6 +13,8 @@ import { getConnection, isGoogleConfigured, oauthClient } from "@/server/service
  */
 
 export async function GET(request: NextRequest) {
+  const limited = limitRequest(request, "google-connect", 10);
+  if (limited) return limited;
   const settingsUrl = new URL("/settings", request.url);
   const purpose = request.nextUrl.searchParams.get("purpose") === "gmail" ? "gmail" : "calendar";
   if (!(await getUser())) return NextResponse.redirect(new URL("/sign-in?error=signed_out", request.url));

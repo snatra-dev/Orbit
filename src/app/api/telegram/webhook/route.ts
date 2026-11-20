@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
+import { limitRequest } from "@/lib/rate-limit";
 import type { TelegramUpdate } from "@/server/integrations/telegram";
 import { handleUpdate } from "@/server/services/telegram";
 
@@ -19,6 +20,8 @@ function authorised(request: NextRequest): boolean {
 }
 
 export async function POST(request: NextRequest) {
+  const limited = limitRequest(request, "telegram", 60);
+  if (limited) return limited;
   if (!authorised(request)) return NextResponse.json({ error: "unauthorised" }, { status: 401 });
   const update = (await request.json().catch(() => null)) as TelegramUpdate | null;
   if (update && typeof update.update_id === "number") {

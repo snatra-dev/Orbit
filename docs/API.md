@@ -44,6 +44,10 @@ Saving/removing push subscriptions is a server action (`savePushSubscriptionActi
 
 Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }`, no stack traces, rate limiting on the public-facing ones in Phase 8.
 
+### Rate limits (Phase 8)
+
+Per IP, per minute, in memory per server instance (best-effort on Vercel): `/api/mcp` 120, `/api/cron/tick` 20, `/api/telegram/webhook` 60, `/api/push/action` 30, `/api/google/connect` 10 → `429` with `Retry-After`. Better Auth (`/api/auth/*`): 60 plus its stricter built-in sign-in rules, production only. Server actions require a session and Next's origin check.
+
 ## Server actions (by service)
 
 - **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. `snoozeItemAction(id, until?)` (Phase 3; default tomorrow, `null` clears). **areas** (`src/server/actions/areas.ts`) — `createAreaAction`, `updateAreaAction` (name/#tag/colour/icon), `moveAreaAction`, `archiveAreaAction`, `restoreAreaAction`
