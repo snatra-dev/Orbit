@@ -1,5 +1,6 @@
 import "server-only";
 import type { GcalEventBody } from "@/lib/gcal/event";
+import type { GmailMessage } from "@/lib/gmail/message";
 
 /**
  * Thin REST wrappers for Google OAuth and Calendar v3. Plain fetch instead of `googleapis`
@@ -291,5 +292,74 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
         throw error;
       }
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Gmail v1 (Phase 7)
+// ---------------------------------------------------------------------------
+
+const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
+
+/** Read mail (restricted scope) + send the digest/reminder email from the same account. */
+export const GMAIL_SCOPES = [
+  "openid",
+  "email",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.send",
+];
+
+export type GmailMessageRef = { id: string; threadId: string };
+
+export interface GmailClient {
+  getProfile(): Promise<{ emailAddress: string; historyId: string }>;
+  /** Message ids added since `startHistoryId`. Throws GoogleApiError 404 when the id is too old. */
+  listHistory(startHistoryId: string, pageToken?: string): Promise<{ added: GmailMessageRef[]; historyId: string; nextPageToken?: string }>;
+  listMessages(query: string, max: number): Promise<GmailMessageRef[]>;
+  getMessage(id: string): Promise<GmailMessage>;
+  /** RFC 2822 message, base64url-encoded by the caller. */
+  sendRaw(raw: string): Promise<{ id: string }>;
+}
+
+export function restGmailClient(getAccessToken: () => Promise<string>): GmailClient {
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${GMAIL_API}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${await getAccessToken()}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    if (!res.ok) throw new GoogleApiError(res.status, json.error?.message ?? `Gmail API error ${res.status}`);
+    return json as T;
+  }
+  return {
+    getProfile: () => call("GET", "/profile"),
+    async listHistory(startHistoryId, pageToken) {
+      const qs = new URLSearchParams({ startHistoryId, historyTypes: "messageAdded", maxResults: "500", ...(pageToken ? { pageToken } : {}) });
+      const res = await call<{
+        history?: { messagesAdded?: { message: GmailMessageRef }[] }[];
+        historyId: string;
+        nextPageToken?: string;
+      }>("GET", `/history?${qs}`);
+      const added = (res.history ?? []).flatMap((h) => (h.messagesAdded ?? []).map((m) => ({ id: m.message.id, threadId: m.message.threadId })));
+      return { added, historyId: res.historyId, nextPageToken: res.nextPageToken };
+    },
+    async listMessages(query, max) {
+      const out: GmailMessageRef[] = [];
+      let pageToken: string | undefined;
+      do {
+        const qs = new URLSearchParams({ q: query, maxResults: String(Math.min(100, max - out.length)), ...(pageToken ? { pageToken } : {}) });
+        const res = await call<{ messages?: GmailMessageRef[]; nextPageToken?: string }>("GET", `/messages?${qs}`);
+        out.push(...(res.messages ?? []));
+        pageToken = res.nextPageToken;
+      } while (pageToken && out.length < max);
+      return out.slice(0, max);
+    },
+    getMessage: (id) => call("GET", `/messages/${encodeURIComponent(id)}?format=full`),
+    sendRaw: (raw) => call("POST", "/messages/send", { raw }),
   };
 }

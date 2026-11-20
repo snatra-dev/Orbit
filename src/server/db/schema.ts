@@ -9,6 +9,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  real,
   primaryKey,
   smallint,
   text,
@@ -280,5 +281,68 @@ export const apiTokens = pgTable("api_tokens", {
   displayPrefix: text("display_prefix").notNull(),
   lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  ...timestamps,
+}).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Phase 7: Gmail → Review inbox
+// ---------------------------------------------------------------------------
+
+export const candidateStatus = pgEnum("candidate_status", ["pending", "approved", "merged", "rejected"]);
+export const filterKind = pgEnum("gmail_filter_kind", ["allow", "block"]);
+export const filterMatch = pgEnum("gmail_filter_match", ["sender", "domain", "keyword"]);
+
+/** A date found in an email, waiting in the Review inbox. Never becomes an item by itself. */
+export const candidates = pgTable(
+  "candidates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    status: candidateStatus("status").notNull().default("pending"),
+    type: itemType("type").notNull(),
+    title: text("title").notNull(),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    startAt: timestamp("start_at", { withTimezone: true }),
+    endAt: timestamp("end_at", { withTimezone: true }),
+    allDay: boolean("all_day").notNull().default(false),
+    suggestedAreaId: uuid("suggested_area_id").references(() => areas.id, { onDelete: "set null" }),
+    /** 0–1: how sure the extractor is. */
+    confidence: real("confidence").notNull(),
+    extractor: text("extractor").notNull(),
+    /** The exact text the date came from, so it can be checked. */
+    snippet: text("snippet").notNull(),
+    gmailMessageId: text("gmail_message_id").notNull(),
+    gmailThreadId: text("gmail_thread_id").notNull(),
+    emailSubject: text("email_subject").notNull(),
+    emailFrom: text("email_from").notNull(),
+    emailDate: timestamp("email_date", { withTimezone: true }).notNull(),
+    /** hash(message id + normalised title + date): the same find is never added twice. */
+    dedupeKey: text("dedupe_key").notNull().unique(),
+    duplicateOfItemId: uuid("duplicate_of_item_id").references(() => items.id, { onDelete: "set null" }),
+    itemId: uuid("item_id").references(() => items.id, { onDelete: "set null" }),
+    digestSentAt: timestamp("digest_sent_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [index("candidates_status_idx").on(t.status, t.createdAt)],
+).enableRLS();
+
+/** Settings → Gmail: which mail to look at (allow) or ignore (block). */
+export const gmailFilters = pgTable(
+  "gmail_filters",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: filterKind("kind").notNull(),
+    matchType: filterMatch("match_type").notNull(),
+    value: text("value").notNull(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("gmail_filters_unique_idx").on(t.kind, t.matchType, t.value)],
+).enableRLS();
+
+/** Daily cap for the optional AI extractor (Phase 7b). */
+export const llmUsage = pgTable("llm_usage", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  localDate: date("local_date").notNull().unique(),
+  emailsProcessed: integer("emails_processed").notNull().default(0),
   ...timestamps,
 }).enableRLS();

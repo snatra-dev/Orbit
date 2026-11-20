@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–6 are complete and committed. Phase 6 = Claude/MCP: `/api/mcp` with 10 tools over the services, Orbit as its own OAuth server for Claude's connector (CIMD, consent screen, refresh tokens, immediate disconnect), personal tokens for Claude Code, Settings → Claude. Phases 1–5 (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 7 — Gmail extraction (read-only connect with the integration account, cursor scan, heuristic + optional LLM extractor, Review inbox with approve/edit/merge/reject + duplicate detection, the three inbox MCP tools, digest email, and the optional daily reminder email via `gmail.send`). Check the Gmail API docs first (scopes: `gmail.readonly`, `gmail.send` are restricted — fine under Personal mode). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–6 and 7a are complete and committed. 7a = Gmail → Review inbox: read-only connect, scans (history cursor), the free keyword+date extractor, duplicate detection, inbox with approve / edit / merge / dismiss (+ undo), sidebar count, Settings → Gmail (scan interval, filters), Claude inbox tools. Phases 1–6: Phase 6 = Claude/MCP: `/api/mcp` with 10 tools over the services, Orbit as its own OAuth server for Claude's connector (CIMD, consent screen, refresh tokens, immediate disconnect), personal tokens for Claude Code, Settings → Claude. Phases 1–5 (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 7b — optional AI extractor (Anthropic API, Haiku-class model, structured output, confidence, `GMAIL_LLM_EXTRACTOR=1`, daily cap via `llm_usage`, Settings toggle `llm_extractor_enabled`), digest email of new suggestions via `gmail.send`, optional daily reminder email (`channel_email`). Check the current Anthropic SDK/model docs first (use the claude-api skill). Then Phase 8 (ship it). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -17,8 +17,21 @@ Last updated: 2026-11-20
 - [x] **5a. Reminders** — schedule approved (2026-11-20, as is); schedule function + tests; daily run; tick endpoint; pg_cron instructions + Vercel backup crons; web push; Settings UI; test button; per-item overrides.
 - [x] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
 - [x] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, connector instructions (`docs/SETUP.md` → Phase 6; README in Phase 8), end-to-end test.
-- [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
+- [x] **7a. Gmail → Review inbox** — read-only connect, cursor scan, heuristic extractor, Review inbox (approve / edit / merge / dismiss), duplicates, filters, Claude inbox tools.
+- [ ] **7b. Optional AI extractor + emails** — LLM extractor with daily cap, digest email, optional reminder email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 7a — what exists now
+
+- Migration `0006_gmail_candidates.sql`: `candidates`, `gmail_filters`, `llm_usage` (for 7b).
+- Gmail connect: `/api/google/connect?purpose=gmail` (same Personal-mode client; `gmail.readonly` + `gmail.send`); callback resets the cursor and runs the first scan (past week) after responding. Reconnect banner covers Gmail too.
+- Pure logic with tests: `src/lib/gmail/message.ts` (payload → subject/sender/date/text, HTML → text, quoted replies dropped, thread link), `src/lib/extract/heuristic.ts` (keyword rules → deadline/event, chrono dates in IST, area guess, confidence, ≤ 3 per email, labels when several), `duplicates.ts` (title-word Jaccard + date within a day; dedupe key), `filters.ts`.
+- Services: `gmail.ts` (scan, scan-if-due for the tick, filters), `candidates.ts` (add, list, count, approve as-is / edited, merge, reject, restore). Tick runs the scan last.
+- UI: `/inbox` (cards: kind, confidence, area, date, the exact sentence, sender/subject, Open in Gmail, duplicate warning; Approve / Edit → Save and approve / Merge into any open item / Dismiss with Undo; Scan now), sidebar count, Settings → Gmail (status, scan interval 1–24 h, Scan now, Disconnect, Only read / Ignore rules by domain, address or words).
+- Claude: `get_review_inbox`, `approve_candidate` (optional corrections), `merge_candidate`, `reject_candidate`.
+- Tests: 217 unit/service (extractor on realistic college emails, Gmail parsing, duplicates, filters, scan with a fake Gmail incl. expired cursor and filters, approve/edit/merge/reject/restore) + 22 Playwright (inbox flow, Settings → Gmail).
+
+Verified: lint, typecheck, unit tests, Playwright; screenshots of the inbox (desktop + phone), the edit form and Settings → Gmail. **Not verified:** a real Gmail account (needs the user's setup) and how well the heuristics do on the user's actual mail — tune keywords after a week of real use.
 
 ## Phase 6 — what exists now
 
@@ -126,6 +139,15 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 7a (details in `CLAUDE.md`)
+
+- Phase 7 split: 7a (inbox + free extractor) / 7b (AI extractor, digest and reminder emails).
+- Gmail connection asks for `gmail.send` too, now, so 7b doesn't need a second consent.
+- Email dates are read as the nearest match (not "always future" like quick add): an email saying "held on 10 Nov" on 20 Nov is the past one, and is skipped.
+- Only sentences containing a keyword are read, which keeps footers and signatures out; at most 3 suggestions per email.
+- Merge keeps the item's own date (only an undated item takes the email's) and adds the Gmail link + sentence.
+- Only the subject, sender, date, the one sentence and the thread link are stored, never the full email.
 
 ## Decisions made in Phase 6 (details in `CLAUDE.md`)
 
@@ -250,6 +272,10 @@ Phase 5b (optional Telegram) — `docs/SETUP.md` → Phase 5b:
 Phase 6 (Claude) — `docs/SETUP.md` → Phase 6:
 - [ ] Optional now: `claude mcp add --transport http orbit http://localhost:3000/api/mcp`, then `/mcp` → Authenticate → Allow.
 - [ ] After deploying: Claude → Customize → Connectors → Add custom connector with the https address.
+
+Phase 7 (Gmail) — `docs/GOOGLE_SETUP.md` → Gmail (Phase 7):
+- [ ] Forward college mail to the integration account (if it's the personal Gmail).
+- [ ] Settings → Gmail → Connect Gmail; check the Review inbox; optionally add Only read / Ignore rules.
 
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 

@@ -1,0 +1,88 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import type { CandidateEditInput } from "@/lib/validation/candidates";
+import { requireUser } from "../auth";
+import { NotFoundError, UnauthorizedError, ValidationError } from "../errors";
+import { GoogleApiError, GoogleAuthRevokedError } from "../integrations/google";
+import * as candidates from "../services/candidates";
+import * as gmail from "../services/gmail";
+import { disconnect } from "../services/google";
+import { updateSettings } from "../services/settings";
+import type { ActionResult } from "./items";
+
+/** Review inbox + Settings → Gmail. Thin adapters over services/candidates.ts and gmail.ts. */
+async function run<T>(fn: (ctx: { now: Date; source: "manual" }) => Promise<T>): Promise<ActionResult<T>> {
+  try {
+    await requireUser();
+    const data = await fn({ now: new Date(), source: "manual" });
+    revalidatePath("/", "layout");
+    return { ok: true, data };
+  } catch (error) {
+    if (error instanceof ValidationError || error instanceof NotFoundError || error instanceof UnauthorizedError) {
+      return { ok: false, error: error.message };
+    }
+    if (error instanceof GoogleAuthRevokedError) return { ok: false, error: "Gmail access has stopped working. Reconnect Gmail in Settings." };
+    if (error instanceof GoogleApiError) return { ok: false, error: `Gmail said: ${error.message}` };
+    console.error(error);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+}
+
+const summary = (item: { id: string; title: string }) => ({ id: item.id, title: item.title });
+
+export async function approveCandidateAction(id: string, edits?: CandidateEditInput) {
+  return run(async (ctx) => summary(await candidates.approveCandidate({ id, edits }, ctx)));
+}
+
+export async function mergeCandidateAction(id: string, itemId: string) {
+  return run(async (ctx) => summary(await candidates.mergeCandidate({ id, itemId }, ctx)));
+}
+
+export async function rejectCandidateAction(id: string) {
+  return run((ctx) => candidates.rejectCandidate(id, ctx));
+}
+
+export async function restoreCandidateAction(id: string) {
+  return run(async () => {
+    await candidates.restoreCandidate(id);
+    return null;
+  });
+}
+
+export async function scanGmailNowAction() {
+  return run(async (ctx) => {
+    const result = await gmail.scanGmail(ctx);
+    if (!result) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
+    return result;
+  });
+}
+
+export async function addGmailFilterAction(input: { kind: "allow" | "block"; matchType: "sender" | "domain" | "keyword"; value: string }) {
+  return run(async () => {
+    await gmail.addGmailFilter(input);
+    return null;
+  });
+}
+
+export async function removeGmailFilterAction(id: string) {
+  return run(async () => {
+    await gmail.removeGmailFilter(id);
+    return null;
+  });
+}
+
+export async function setGmailScanHoursAction(hours: number) {
+  return run(async () => {
+    if (!Number.isInteger(hours) || hours < 1 || hours > 24) throw new ValidationError("Pick between 1 and 24 hours");
+    await updateSettings({ gmailScanHours: hours });
+    return null;
+  });
+}
+
+export async function disconnectGmailAction() {
+  return run(async () => {
+    await disconnect("gmail");
+    return null;
+  });
+}

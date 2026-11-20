@@ -28,7 +28,7 @@ Item detail opens as a sheet over the current view, not a separate page. Any vie
 | Method + path | Auth | Purpose | Phase |
 |---|---|---|---|
 | `ALL /api/auth/[...all]` | Better Auth | Sign-in, sessions, passkeys, OAuth server endpoints for MCP | 1 |
-| `GET /api/google/connect` | session | Start the Calendar OAuth flow (Personal-mode client, offline access, consent prompt, PKCE S256 + `state` in an httpOnly cookie). Gmail gets `?purpose=gmail` in Phase 7 | 4 |
+| `GET /api/google/connect[?purpose=gmail]` | session | Start the Calendar (default) or Gmail OAuth flow (Personal-mode client, offline access, consent prompt, PKCE S256 + `state`/purpose in an httpOnly cookie). Gmail scopes: `gmail.readonly` + `gmail.send` | 4, 7 |
 | `GET /api/google/callback` | session + `state` | Checks state + granted scopes, stores the encrypted refresh token, finds/creates the "Orbit" calendar, back-fills items after responding; redirects to `/settings?google=connected\|denied\|missing_scopes\|expired\|api_disabled\|not_configured\|error` | 4 |
 | `POST /api/cron/tick` | `Authorization: Bearer CRON_SECRET` | Scheduler entry: reminders, Gmail scan, calendar pull, recurrence, retries, purge | 5 |
 | `GET /api/cron/tick` | same (Vercel cron sends GET) | Backup trigger | 5 |
@@ -51,7 +51,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 - **reminders** (`src/server/actions/reminders.ts`) — `saveReminderSettingsAction` (time, combined, push on/off, rule constants), `sendTestNotificationAction`, `savePushSubscriptionAction`, `removeDeviceAction`, `getItemRemindersAction(id)` (mode, config, next dates), `setItemRemindersAction({ id, mode, daysBefore? })`. The rule preview in Settings runs the pure schedule function in the browser. Telegram (5b): `startTelegramLinkAction` (code + t.me link), `checkTelegramLinkAction` (poll getUpdates, local dev), `unlinkTelegramAction`, `sendTestTelegramAction`, `setTelegramChannelAction(on)`, `registerTelegramWebhookAction` (https only)
 - **claude** (`src/server/actions/claude.ts`) — `createApiTokenAction(name)` (returns the token once), `revokeApiTokenAction(id)`, `disconnectOAuthAppAction(consentId)` (revokes refresh tokens + deletes consent)
 - **calendar** (`src/server/actions/google.ts`) — `disconnectCalendarAction`, `setCalendarPopupsAction(on)`, `syncCalendarNowAction` (pull, then push), `setCalendarImportAction(on)`, `setShowGoogleEventsAction(on)`, `listCalendarsAction`, `chooseCalendarAction({id,name})`, `useOrbitCalendarAction`. Push sync itself is not an action: every item write calls `syncItems(ids)` in `src/server/services/calendar-sync.ts`
-- **gmail / candidates** — `scanNow`, `approveCandidate(id, edits?)`, `mergeCandidate(id, itemId)`, `rejectCandidate`, filter CRUD
+- **inbox / gmail** (`src/server/actions/inbox.ts`) — `approveCandidateAction(id, edits?)` (edits = title, type, local date/time, area, priority), `mergeCandidateAction(id, itemId)`, `rejectCandidateAction(id)`, `restoreCandidateAction(id)` (undo), `scanGmailNowAction`, `addGmailFilterAction`, `removeGmailFilterAction`, `setGmailScanHoursAction(hours)`, `disconnectGmailAction`
 - **settings / devices** — `updateSettings`, `revokeSession`, `rotateMcpToken`, `startTelegramLink`
 
 Reads happen in Server Components by calling service query functions directly (`listItems(filters)`, `getDashboard(now)`, …).
@@ -72,7 +72,10 @@ Defined in `src/server/mcp/tools.ts` (`createOrbitServer`), all over the same se
 | `complete_item` | `id` | |
 | `delete_item` | `id` | soft delete; destructive hint |
 | `set_reminders` | `id`, `mode` auto/custom/daily_from/off, `days_before?`, `from_days_before?` | returns next dates |
-| Phase 7 | `get_review_inbox`, `approve_candidate`, `reject_candidate` | Gmail review inbox |
+| `get_review_inbox` | — | pending suggestions with date, sender, subject, snippet, Gmail link, likely duplicate (read-only) |
+| `approve_candidate` | `id`, optional `title`, `type`, `when`, `area`, `priority` | adds it (as-is or corrected); description tells Claude to ask the user first |
+| `merge_candidate` | `id`, `item_id` | attaches the email to an existing item |
+| `reject_candidate` | `id` | dismisses (restorable in the app) |
 
 Server instructions (sent on initialize) explain IST, areas, task vs event, and that adds create calendar events and reminders.
 
@@ -85,6 +88,6 @@ Implemented in `src/server/services/tick.ts` (`runTick`):
 3. **Calendar push** — `syncDirty`: retry failed items, push anything changed.
 4. **Reminders** — `runDailyReminders`: if India time ≥ `settings.reminder_time` and today's `reminder_runs` row isn't `done`: claim it, compute today's reminders, claim each (item, day, channel) in `reminder_log`, send, finish. A send that reached no device releases its claims and marks the run `failed`, so the next tick retries. A run stuck in `running` for 10 minutes can be taken over.
 5. **Housekeeping** — `purgeDeleted`: hard-delete items soft-deleted > 30 days ago (unlinking finished occurrences of a purged series first), drop reminder logs/runs > 90 days. Dead push subscriptions are removed when the push service answers 404/410.
-6. **Gmail scan** (Phase 7).
+6. **Gmail scan** — `scanGmailIfDue`: when `gmail_scan_hours` have passed since the last scan (Phase 7).
 
 Each step is independent (one failing doesn't block the next) and must finish well inside the Vercel function time limit; the Gmail scan is capped per tick.

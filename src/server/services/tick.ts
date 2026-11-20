@@ -2,6 +2,7 @@ import "server-only";
 import { and, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { db, schema } from "../db";
 import { pullCalendarChanges, syncDirty } from "./calendar-sync";
+import { scanGmailIfDue } from "./gmail";
 import { runDailyReminders } from "./reminders";
 import { materialiseAllSeries } from "./series";
 
@@ -54,5 +55,7 @@ export async function runTick(ctx: { now: Date }) {
   const push = await job(() => syncDirty(ctx));
   const reminders = await job(() => runDailyReminders(ctx));
   const purge = await job(() => purgeDeleted(ctx));
-  return { at: ctx.now.toISOString(), series, pull, push, reminders, purge };
+  // Last: it can be the slowest, and nothing above depends on it.
+  const gmail = await job(() => scanGmailIfDue(ctx));
+  return { at: ctx.now.toISOString(), series, pull, push, reminders, purge, gmail };
 }

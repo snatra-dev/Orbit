@@ -9,8 +9,10 @@ import {
   GoogleAuthRevokedError,
   refreshAccessToken,
   restCalendarClient,
+  restGmailClient,
   revokeToken,
   type CalendarClient,
+  type GmailClient,
   type OAuthClient,
 } from "../integrations/google";
 import { notifyAll } from "./notify";
@@ -181,4 +183,13 @@ export function calendarClient(): CalendarClient {
   const fake = (globalThis as TestHooks).__orbitCalendarClient;
   if (fake) return fake;
   return restCalendarClient(() => accessToken("calendar"));
+}
+
+type GmailHooks = { __orbitGmailClient?: GmailClient };
+
+/** Gmail as the connected account. Tests install a fake on globalThis. */
+export function gmailClient(): GmailClient {
+  const fake = (globalThis as GmailHooks).__orbitGmailClient;
+  if (fake) return fake;
+  return restGmailClient(() => accessToken("gmail"));
 }

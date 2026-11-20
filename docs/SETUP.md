@@ -339,3 +339,13 @@ remove the connector in Claude.
 | "That Google account isn't allowed" | You signed in with an account that isn't in `ALLOWED_EMAILS` |
 | Tool calls fail with 403 | The app was disconnected in Settings, or the account was removed from `ALLOWED_EMAILS`; connect again |
 | A personal token gets 401 | It was revoked, or copied incompletely; create a new one |
+
+---
+
+## Phase 7 — Gmail → Review inbox
+
+Click-by-click in [`docs/GOOGLE_SETUP.md`](GOOGLE_SETUP.md) → **Gmail (Phase 7)**. Nothing new in
+`.env.local`. In short: forward college mail to the integration account if needed, Settings →
+Gmail → **Connect Gmail**, then check the **Review inbox**. Locally, scans run when you press
+**Scan now**. Once deployed, the scheduler scans every few hours (Settings → Gmail → Check new
+mail every …).

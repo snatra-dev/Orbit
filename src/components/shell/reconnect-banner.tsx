@@ -1,7 +1,8 @@
 import { CircleAlert } from "lucide-react";
 
 /** Shown on every page while Google has stopped accepting Orbit's access. */
-export function ReconnectBanner({ email }: { email: string }) {
+export function ReconnectBanner({ email, purpose = "calendar" }: { email: string; purpose?: "calendar" | "gmail" }) {
+  const service = purpose === "gmail" ? "Gmail" : "Google Calendar";
   return (
     <div
       role="alert"
@@ -9,12 +10,12 @@ export function ReconnectBanner({ email }: { email: string }) {
     >
       <CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
       <span className="min-w-0 flex-1">
-        Google Calendar stopped syncing for <span className="font-medium">{email}</span>. Your items are safe and will
-        catch up once you reconnect.
+        {service} stopped syncing for <span className="font-medium">{email}</span>.{" "}
+        {purpose === "gmail" ? "New email isn't being checked until you reconnect." : "Your items are safe and will catch up once you reconnect."}
       </span>
       {/* A plain link: the connect flow is a full-page redirect to Google. */}
       <a
-        href="/api/google/connect"
+        href={purpose === "gmail" ? "/api/google/connect?purpose=gmail" : "/api/google/connect"}
         className="rounded-md bg-destructive px-3 py-1 text-xs font-medium text-white hover:bg-destructive/90"
       >
         Reconnect Google

@@ -18,3 +18,4 @@ Thumbs.db
 /build
 *.pem
 npm-debug.log*
+/tour

@@ -36,6 +36,7 @@ async function main() {
     expiresAt: new Date(Date.now() + 7 * 86_400_000),
     updatedAt: new Date(),
   });
+  await seedReviewInbox(db);
 
   const socket = new PGLiteSocketServer({ db: pg, port: E2E_DB_PORT, host: "127.0.0.1", maxConnections: 20 });
   await socket.start();
@@ -77,3 +78,67 @@ main().catch((error) => {
   console.error(error);
   process.exit(1);
 });
+
+/**
+ * A Gmail connection and a few Review-inbox suggestions, as if a scan had run. The connection
+ * looks freshly scanned so the tick doesn't try to reach Gmail (the token is fake).
+ */
+async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
+  const academics = (await db.select().from(schema.areas)).find((a) => a.slug === "academics");
+  await db.insert(schema.googleConnections).values({
+    purpose: "gmail",
+    googleEmail: "e2e.inbox@example.com",
+    refreshTokenEnc: "v1.fake",
+    lastSyncAt: new Date(),
+    gmailHistoryId: "1",
+  });
+  const day = (d: number, hh: number, mm = 0) => {
+    const t = new Date(Date.now() + d * 86_400_000);
+    t.setUTCHours(hh - 5, mm - 30, 0, 0); // IST wall clock
+    return t;
+  };
+  const base = { gmailThreadId: "thread-e2e", emailFrom: "Prof X <prof@pilani.bits-pilani.ac.in>", emailDate: new Date(), extractor: "heuristic" };
+  // One pair per Playwright project, so desktop and phone runs each have their own.
+  for (const project of ["desktop", "phone"]) {
+    await db.insert(schema.candidates).values([
+      {
+        ...base,
+        type: "event",
+        title: `DBMS Quiz 2 (${project})`,
+        startAt: day(7, 17, 30),
+        allDay: false,
+        suggestedAreaId: academics?.id ?? null,
+        confidence: 0.85,
+        snippet: "Quiz 2 will be held next week at 5:30 PM in F102.",
+        gmailMessageId: `m-quiz-${project}`,
+        emailSubject: "DBMS Quiz 2",
+        dedupeKey: `e2e-quiz-${project}`,
+      },
+      {
+        ...base,
+        type: "task",
+        title: `HackBITS registration (${project})`,
+        dueAt: day(10, 23, 59),
+        allDay: false,
+        confidence: 0.7,
+        snippet: "Register by the 30th, 11:59 PM on Devfolio.",
+        gmailMessageId: `m-hack-${project}`,
+        emailSubject: "HackBITS registrations open",
+        emailFrom: "Coding Club <club@bits-pilani.ac.in>",
+        dedupeKey: `e2e-hack-${project}`,
+      },
+      {
+        ...base,
+        type: "task",
+        title: `Newsletter deadline (${project})`,
+        dueAt: day(5, 0, 0),
+        allDay: true,
+        confidence: 0.4,
+        snippet: "Feedback by Friday.",
+        gmailMessageId: `m-news-${project}`,
+        emailSubject: "Weekly newsletter",
+        dedupeKey: `e2e-news-${project}`,
+      },
+    ]);
+  }
+}

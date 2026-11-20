@@ -134,7 +134,9 @@ Item bookkeeping (columns from Phase 2a): `gcal_synced_at` = the item's `updated
 ### `api_tokens`
 `name`, `token_hash text unique` (SHA-256; the token `orbit_…` is shown once), `display_prefix` (first 12 chars), `last_used_at` (stamped at most once a minute), `revoked_at`. Personal tokens for Claude Code / scripts; created and revoked in Settings → Claude.
 
-## Phase 7: Gmail
+## Phase 7: Gmail (migration `0006_gmail_candidates.sql`)
+
+The Gmail connection is a `google_connections` row with `purpose = gmail`; `gmail_history_id` is the scan cursor (only advanced when a scan read everything since it).
 
 ### `candidates`
 | Column | Type | Notes |

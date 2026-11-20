@@ -2,16 +2,18 @@ import { timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { getUser } from "@/server/auth";
-import { CALENDAR_SCOPES, exchangeCode, GoogleApiError, OAUTH_COOKIE } from "@/server/integrations/google";
+import { CALENDAR_SCOPES, exchangeCode, GMAIL_SCOPES, GoogleApiError, OAUTH_COOKIE } from "@/server/integrations/google";
 import { ensureCalendar, syncDirty } from "@/server/services/calendar-sync";
+import { resetGmailCursor, scanGmail } from "@/server/services/gmail";
 import { oauthClient, saveConnection } from "@/server/services/google";
 
 /** Google redirects here after the consent screen. Result is shown in Settings via ?google=. */
 export async function GET(request: NextRequest) {
+  let purpose: "calendar" | "gmail" = "calendar";
   const back = (result: string) => {
     const url = new URL("/settings", request.url);
-    url.searchParams.set("google", result);
-    url.hash = "google";
+    url.searchParams.set(purpose === "gmail" ? "gmail" : "google", result);
+    url.hash = purpose === "gmail" ? "gmail" : "google";
     return NextResponse.redirect(url);
   };
 
@@ -24,7 +26,7 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   if (params.get("error")) return back(params.get("error") === "access_denied" ? "denied" : "error");
 
-  type Saved = { state: string; verifier: string; purpose: "calendar" };
+  type Saved = { state: string; verifier: string; purpose: "calendar" | "gmail" };
   let saved: Saved | null;
   try {
     saved = raw ? (JSON.parse(raw) as Saved) : null;
@@ -42,19 +44,28 @@ export async function GET(request: NextRequest) {
     return back("expired");
   }
 
+  purpose = saved.purpose === "gmail" ? "gmail" : "calendar";
+
   try {
     const grant = await exchangeCode(oauthClient(), code, saved.verifier);
     // Google's consent screen lets people untick individual permissions.
-    const missing = CALENDAR_SCOPES.filter((s) => s.startsWith("https://") && !grant.scopes.includes(s));
+    const wanted = purpose === "gmail" ? GMAIL_SCOPES : CALENDAR_SCOPES;
+    const missing = wanted.filter((s) => s.startsWith("https://") && !grant.scopes.includes(s));
     if (missing.length) return back("missing_scopes");
     if (!grant.refreshToken || !grant.email) return back("error");
 
     await saveConnection({
-      purpose: saved.purpose,
+      purpose,
       googleEmail: grant.email,
       refreshToken: grant.refreshToken,
       scopes: grant.scopes,
     });
+    if (purpose === "gmail") {
+      await resetGmailCursor();
+      // First scan (the past week) after responding; results appear in the Review inbox.
+      after(() => scanGmail({ now: new Date() }).catch((e: unknown) => console.error("First Gmail scan failed:", e)));
+      return back("connected");
+    }
     await ensureCalendar();
     // Back-fill existing items after responding; Settings shows progress via "last synced".
     after(() => syncDirty({ now: new Date() }));

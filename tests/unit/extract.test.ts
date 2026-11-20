@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import { dedupeKey, findLikelyDuplicate, isLikelyDuplicate, titleSimilarity } from "@/lib/extract/duplicates";
+import { shouldRead, type GmailFilter } from "@/lib/extract/filters";
+import { cleanSubject, extractHeuristic, suggestArea } from "@/lib/extract/heuristic";
+import { gmailThreadUrl, htmlToText, parseGmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { localParts } from "@/lib/time";
+
+// Friday 20 Nov 2026, 10:00 IST.
+const now = new Date("2026-11-20T04:30:00Z");
+const AREAS = ["academics", "clubs", "internships", "hackathons", "events", "entrepreneurship", "freelance", "admin"];
+const email = (subject: string, text: string, extra: Partial<ParsedEmail> = {}): ParsedEmail => ({
+  id: "m1",
+  threadId: "t1",
+  subject,
+  from: "Someone <someone@pilani.bits-pilani.ac.in>",
+  fromEmail: "someone@pilani.bits-pilani.ac.in",
+  date: now,
+  text,
+  ...extra,
+});
+const at = (d: Date | null) => {
+  if (!d) return null;
+  const p = localParts(d);
+  return `${p.date} ${p.time}`;
+};
+const run = (e: ParsedEmail) => extractHeuristic(e, { now, areaSlugs: AREAS });
+
+describe("heuristic extractor", () => {
+  it("finds a quiz with its time, as an academics event", () => {
+    const [c, ...rest] = run(
+      email("DBMS Quiz 2", "Dear students,\nQuiz 2 will be held on 27 Nov 2026 at 5:30 PM in F102.\nSyllabus: chapters 6-8."),
+    );
+    expect(rest).toEqual([]);
+    expect(c).toMatchObject({ type: "event", title: "DBMS Quiz 2", allDay: false, areaSlug: "academics" });
+    expect(at(c!.startAt)).toBe("2026-11-27 17:30");
+    expect(c!.snippet).toBe("Quiz 2 will be held on 27 Nov 2026 at 5:30 PM in F102.");
+    expect(c!.confidence).toBeGreaterThanOrEqual(0.7);
+  });
+
+  it("splits a registration deadline from the event itself", () => {
+    const found = run(
+      email(
+        "Re: [CodeClub] HackBITS 2026 - registrations open!",
+        "Register by 30th November, 11:59 PM on Devfolio.\nThe hackathon runs 5-6 December at the auditorium.",
+      ),
+    );
+    const deadline = found.find((c) => c.type === "task")!;
+    const event = found.find((c) => c.type === "event")!;
+    expect(deadline.title).toBe("HackBITS 2026 - registrations open! — Registration");
+    expect(at(deadline.dueAt)).toBe("2026-11-30 23:59");
+    expect(event.title).toBe("HackBITS 2026 - registrations open! — Competition");
+    expect(event).toMatchObject({ allDay: true, areaSlug: "hackathons" });
+    expect(at(event.startAt)).toBe("2026-12-05 00:00");
+    expect(at(event.endAt)).toBe("2026-12-06 00:00");
+  });
+
+  it("reads an interview invitation", () => {
+    const [c] = run(email("Interview schedule - Summer internship", "Your interview is scheduled for Monday, 23 November at 10:00 AM (IST)."));
+    expect(c).toMatchObject({ type: "event", areaSlug: "internships" });
+    expect(at(c!.startAt)).toBe("2026-11-23 10:00");
+  });
+
+  it("treats 'by <date>' as a deadline even without a stronger keyword", () => {
+    const [c] = run(email("Mess menu feedback", "Please send your feedback by 25 Nov."));
+    expect(c).toMatchObject({ type: "task", allDay: true });
+    expect(at(c!.dueAt)).toBe("2026-11-25 00:00");
+  });
+
+  it("ignores dates without a keyword, past dates and quoted replies", () => {
+    expect(run(email("Newsletter", "Published on 2 Dec 2026. Thanks for reading."))).toEqual([]);
+    expect(run(email("Quiz results", "The quiz held on 10 Nov has been graded."))).toEqual([]);
+    expect(run(email("Re: assignment", "Thanks!"))).toEqual([]); // the quoted part is stripped by the parser
+  });
+
+  it("is less sure about a bare weekday", () => {
+    const [weekday] = run(email("Lab", "Lab session this Friday at 2pm in the physics lab."));
+    const [dated] = run(email("Lab", "Lab session on 27 Nov at 2pm in the physics lab."));
+    expect(weekday!.confidence).toBeLessThan(dated!.confidence);
+  });
+
+  it("keeps at most three finds per email", () => {
+    const text = ["Quiz 1 on 23 Nov.", "Quiz 2 on 24 Nov.", "Quiz 3 on 25 Nov.", "Quiz 4 on 26 Nov."].join("\n");
+    expect(run(email("Quizzes", text))).toHaveLength(3);
+  });
+});
+
+describe("helpers", () => {
+  it("cleans subjects and suggests areas", () => {
+    expect(cleanSubject("Re: Fwd: [EECS-Dept] Tutorial test   moved")).toBe("Tutorial test moved");
+    expect(suggestArea("Startup pitch night with investors", AREAS)).toBe("entrepreneurship");
+    expect(suggestArea("Hello there", AREAS)).toBeNull();
+    expect(suggestArea("hostel mess fee", ["academics"])).toBeNull();
+  });
+});
+
+describe("Gmail message parsing", () => {
+  const b64 = (s: string) => Buffer.from(s).toString("base64url");
+  it("prefers plain text, falls back to HTML, strips quoted replies", () => {
+    const parsed = parseGmailMessage({
+      id: "abc",
+      threadId: "thr",
+      internalDate: String(now.getTime()),
+      payload: {
+        mimeType: "multipart/alternative",
+        headers: [
+          { name: "Subject", value: "Quiz 2" },
+          { name: "From", value: "Prof X <ProfX@Pilani.bits-pilani.ac.in>" },
+        ],
+        parts: [{ mimeType: "text/plain", body: { data: b64("Quiz on 27 Nov.\n\nOn Mon, 16 Nov 2026 Prof wrote:\n> old stuff due 18 Nov") } }],
+      },
+    });
+    expect(parsed).toMatchObject({ subject: "Quiz 2", fromEmail: "profx@pilani.bits-pilani.ac.in", text: "Quiz on 27 Nov.\n" });
+    expect(parsed.date.toISOString()).toBe(now.toISOString());
+
+    const html = parseGmailMessage({
+      id: "h",
+      threadId: "t",
+      payload: {
+        mimeType: "multipart/mixed",
+        headers: [{ name: "Subject", value: "S" }, { name: "From", value: "a@b.c" }],
+        parts: [
+          { mimeType: "text/html", body: { data: b64("<p>Register&nbsp;by <b>30 Nov</b></p><style>x{}</style>") } },
+          { mimeType: "application/pdf", filename: "x.pdf", body: { size: 10 } },
+        ],
+      },
+    });
+    expect(html.text).toBe("Register by 30 Nov");
+    expect(html.fromEmail).toBe("a@b.c");
+  });
+
+  it("converts HTML lists and entities, and links to the thread", () => {
+    expect(htmlToText("<ul><li>One</li><li>Two &amp; three</li></ul>")).toBe("• One\n• Two & three");
+    expect(gmailThreadUrl("t1", "me@gmail.com")).toBe("https://mail.google.com/mail/?authuser=me%40gmail.com#all/t1");
+  });
+});
+
+describe("duplicate detection", () => {
+  const d = (iso: string) => new Date(`${iso}+05:30`);
+  it("matches similar titles within a day", () => {
+    expect(titleSimilarity("DBMS Quiz 2", "Quiz 2 — DBMS")).toBe(1);
+    expect(isLikelyDuplicate({ title: "DBMS Quiz 2", at: d("2026-11-27T17:30") }, { title: "Quiz 2 DBMS (F102)", at: d("2026-11-27T00:00") })).toBe(true);
+    expect(isLikelyDuplicate({ title: "DBMS Quiz 2", at: d("2026-11-27T17:30") }, { title: "DBMS Quiz 2", at: d("2026-11-30T17:30") })).toBe(false);
+    expect(isLikelyDuplicate({ title: "DBMS Quiz 2", at: d("2026-11-27T17:30") }, { title: "OS assignment", at: d("2026-11-27T17:30") })).toBe(false);
+  });
+
+  it("picks the closest of several", () => {
+    const pool = [
+      { id: "a", title: "HackBITS registration", at: d("2026-11-30T23:59") },
+      { id: "b", title: "HackBITS 2026 registration deadline", at: d("2026-11-30T23:59") },
+    ];
+    expect(findLikelyDuplicate({ title: "HackBITS 2026 registration", at: d("2026-11-30T23:00") }, pool)?.id).toBe("b");
+    expect(findLikelyDuplicate({ title: "Something else", at: d("2026-11-30T23:00") }, pool)).toBeNull();
+  });
+
+  it("gives a stable key per message, title and date", () => {
+    const k = dedupeKey("m1", "DBMS Quiz 2", d("2026-11-27T17:30"));
+    expect(dedupeKey("m1", "quiz 2 dbms", d("2026-11-27T17:30"))).toBe(k);
+    expect(dedupeKey("m2", "DBMS Quiz 2", d("2026-11-27T17:30"))).not.toBe(k);
+  });
+});
+
+describe("filters", () => {
+  const e = email("Weekly digest", "Hackathon news", { fromEmail: "news@clubs.bits-pilani.ac.in" });
+  const f = (kind: GmailFilter["kind"], matchType: GmailFilter["matchType"], value: string): GmailFilter => ({ kind, matchType, value });
+  it("reads everything by default, block wins, allow restricts", () => {
+    expect(shouldRead(e, [])).toBe(true);
+    expect(shouldRead(e, [f("block", "keyword", "weekly digest")])).toBe(false);
+    expect(shouldRead(e, [f("allow", "domain", "bits-pilani.ac.in")])).toBe(true);
+    expect(shouldRead(e, [f("allow", "sender", "prof@bits-pilani.ac.in")])).toBe(false);
+    expect(shouldRead(e, [f("allow", "domain", "@bits-pilani.ac.in"), f("block", "sender", "news@clubs.bits-pilani.ac.in")])).toBe(false);
+  });
+});

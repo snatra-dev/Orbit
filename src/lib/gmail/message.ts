@@ -1,0 +1,111 @@
+/**
+ * Turns a Gmail API message (`users.messages.get`, format=full) into plain fields Orbit
+ * needs: subject, sender, date and readable text. Pure, so it's tested with fixtures.
+ */
+
+export type GmailPart = {
+  mimeType?: string;
+  filename?: string;
+  headers?: { name: string; value: string }[];
+  body?: { data?: string; size?: number };
+  parts?: GmailPart[];
+};
+
+export type GmailMessage = {
+  id: string;
+  threadId: string;
+  internalDate?: string;
+  snippet?: string;
+  labelIds?: string[];
+  payload?: GmailPart;
+};
+
+export type ParsedEmail = {
+  id: string;
+  threadId: string;
+  subject: string;
+  /** Display form, e.g. `Coding Club <club@bits-pilani.ac.in>`. */
+  from: string;
+  /** Lower-case address only. */
+  fromEmail: string;
+  date: Date;
+  /** Plain text of the body (HTML converted), capped. */
+  text: string;
+};
+
+const MAX_TEXT = 20_000;
+
+function header(part: GmailPart | undefined, name: string): string {
+  return part?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+}
+
+function decode(data: string | undefined): string {
+  if (!data) return "";
+  return Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+}
+
+/** First body of this MIME type, depth-first, ignoring attachments. */
+function findBody(part: GmailPart | undefined, mime: string): string | null {
+  if (!part) return null;
+  if (part.mimeType === mime && !part.filename && part.body?.data) return decode(part.body.data);
+  for (const child of part.parts ?? []) {
+    const found = findBody(child, mime);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+const ENTITIES: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style|head)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6]|table)>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&(#?\w+);/g, (m, e: string) => ENTITIES[e.toLowerCase()] ?? (e.startsWith("#") ? String.fromCharCode(Number(e.slice(1))) : m))
+    .replace(/[ \t ]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
+/** Drops quoted replies ("On … wrote:", lines starting with ">") so old dates don't resurface. */
+function stripQuoted(text: string): string {
+  const cut = text.search(/\n(On .{5,200}wrote:|-{2,} ?Original Message ?-{2,}|From: .+\nSent: )/i);
+  const kept = cut > 0 ? text.slice(0, cut) : text;
+  return kept
+    .split("\n")
+    .filter((l) => !l.trimStart().startsWith(">"))
+    .join("\n");
+}
+
+export function parseGmailMessage(message: GmailMessage): ParsedEmail {
+  const p = message.payload;
+  const from = header(p, "From");
+  const fromEmail = (/<([^>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
+  const plain = findBody(p, "text/plain");
+  const html = plain === null ? findBody(p, "text/html") : null;
+  const body = plain ?? (html !== null ? htmlToText(html) : (message.snippet ?? ""));
+  const dateHeader = header(p, "Date");
+  const date = message.internalDate
+    ? new Date(Number(message.internalDate))
+    : dateHeader
+      ? new Date(dateHeader)
+      : new Date(0);
+  return {
+    id: message.id,
+    threadId: message.threadId,
+    subject: header(p, "Subject").trim() || "(no subject)",
+    from: from.trim(),
+    fromEmail,
+    date,
+    text: stripQuoted(body.replace(/\r\n/g, "\n")).slice(0, MAX_TEXT),
+  };
+}
+
+/** Opens the thread in Gmail for the given account. */
+export function gmailThreadUrl(threadId: string, accountEmail?: string | null): string {
+  const who = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";
+  return `https://mail.google.com/mail/${who}#all/${threadId}`;
+}

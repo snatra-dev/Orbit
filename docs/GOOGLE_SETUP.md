@@ -66,10 +66,9 @@ things can get in the way:
   share it with your college account. On the web, in the personal account's Google Calendar:
   hover "Orbit" → ⋮ → **Settings and sharing** → **Share with specific people** → add the
   college address with "See all event details".
-- **Gmail (Phase 7).** Orbit can only read the inbox of the account it is connected to. To
-  scan college mail too, forward it from the college Gmail to the personal one: Settings →
-  **Forwarding and POP/IMAP** → **Add a forwarding address**. Some colleges switch forwarding
-  off. If yours has, we'll pick another way in Phase 7. You don't need to do this now.
+- **Gmail.** Orbit can only read the inbox of the account it is connected to. To scan
+  college mail too, forward it to the personal Gmail. The steps are in **Gmail (Phase 7)** near
+  the end of this guide.
 
 If you'd still like to try the college account, follow the same steps signed in with it.
 If any of them fails with one of the messages above, start again with the personal Gmail.
@@ -197,6 +196,52 @@ still appear in Google Calendar. With Personal mode it stays connected. Projects
 | "Google integration isn't set up" | The `.env.local` values from step 4 are missing, or the app wasn't restarted. |
 
 ---
+
+---
+
+## Gmail (Phase 7): find dates in your email
+
+Uses the same Personal-mode project and the same `.env.local` values. Check the **Gmail API**
+is enabled (step 3).
+
+### 1. Get college mail into the integration account (if it's your personal Gmail)
+
+Orbit reads the mailbox of the account you connect. If that's your personal Gmail, forward
+your college mail to it:
+
+1. In the **college** Gmail (web): ⚙ → **See all settings** → **Forwarding and POP/IMAP** →
+   **Add a forwarding address** → your personal Gmail → **Next** → **Proceed**.
+2. Gmail sends a code to the personal Gmail. Open it and click the link, or paste the code back.
+3. Back in the college settings: **Forward a copy of incoming mail to …** → choose **keep
+   Gmail's copy in the Inbox** → **Save Changes**.
+
+If the forwarding option is missing or greyed out, the college has turned it off. Tell me and
+we'll pick another way.
+
+### 2. Connect
+
+Settings → **Gmail** → **Connect Gmail** → choose the integration account → **Allow**.
+
+Google lists two permissions:
+- **Read your email.** Orbit only reads; it never changes, deletes or labels anything.
+- **Send email on your behalf.** Used only for the digest and the optional reminder email to
+  yourself (Phase 7b).
+
+Orbit then looks through the past week. New dates appear in the **Review inbox**, which has a
+count in the sidebar, within a minute.
+
+### 3. Tune what it reads (optional)
+
+Settings → Gmail → **Which mail to read**:
+- **Only read → From domain → `bits-pilani.ac.in`** focuses on college and club mail.
+- **Ignore → Contains words → `newsletter`** (or a sender) skips noise.
+- Gmail's Promotions, Social and Forums tabs are always skipped.
+
+### What Orbit keeps
+
+For each date it finds: the subject, the sender, the email's date, the single sentence the date
+came from, and a link to the thread. It doesn't store the rest of the email. Nothing goes into
+your tracker or calendar until you press **Approve** (or **Merge**) in the Review inbox.
 
 ## The 7-day problem, explained
 

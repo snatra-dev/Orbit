@@ -12,20 +12,25 @@ const linkClass =
   "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground";
 const activeClass = "bg-sidebar-accent text-sidebar-accent-foreground [&_svg]:text-primary";
 
-function Item({ item }: { item: NavItem }) {
+function Item({ item, count }: { item: NavItem; count?: number }) {
   const Icon = item.icon;
   return (
     <li>
       <NavLink href={item.href} className={linkClass} activeClassName={activeClass}>
         <Icon className="size-4 shrink-0" aria-hidden />
         {item.label}
+        {count ? (
+          <span className="ml-auto rounded-full bg-primary/15 px-1.5 text-xs font-semibold text-primary tabular-nums" aria-label={`${count} waiting`}>
+            {count}
+          </span>
+        ) : null}
       </NavLink>
     </li>
   );
 }
 
 /** Desktop navigation. Hidden below `md`, where the bottom bar takes over. */
-export function Sidebar({ user, areas }: { user: ShellUser; areas: Area[] }) {
+export function Sidebar({ user, areas, inboxCount = 0 }: { user: ShellUser; areas: Area[]; inboxCount?: number }) {
   return (
     <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
       <Link
@@ -40,7 +45,7 @@ export function Sidebar({ user, areas }: { user: ShellUser; areas: Area[] }) {
         <PaletteButton />
         <ul className="space-y-0.5">
           {MAIN_NAV.map((item) => (
-            <Item key={item.href} item={item} />
+            <Item key={item.href} item={item} count={item.href === "/inbox" ? inboxCount : undefined} />
           ))}
         </ul>
 

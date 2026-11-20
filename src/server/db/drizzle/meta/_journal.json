@@ -43,6 +43,13 @@
       "when": 1795156157348,
       "tag": "0005_api_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795166960782,
+      "tag": "0006_gmail_candidates",
+      "breakpoints": true
     }
   ]
 }

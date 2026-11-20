@@ -1,0 +1,58 @@
+import { expect, test } from "./fixtures";
+
+test("Review inbox: approve, edit then approve, dismiss with undo", async ({ page }, testInfo) => {
+  const p = testInfo.project.name; // each project has its own seeded suggestions
+  await page.goto("/inbox");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Review inbox" })).toBeVisible();
+  const card = (title: string) => main.getByRole("listitem").filter({ hasText: `${title} (${p})` });
+
+  // What a card shows: kind, confidence, area, date, the exact sentence, the email, a Gmail link.
+  const quiz = card("DBMS Quiz 2");
+  await expect(quiz).toContainText("Event");
+  await expect(quiz).toContainText("Likely");
+  await expect(quiz).toContainText("Academics");
+  await expect(quiz).toContainText("“Quiz 2 will be held next week at 5:30 PM in F102.”");
+  await expect(quiz).toContainText("Prof X");
+  await expect(quiz.getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", /mail\.google\.com\/mail\/\?authuser=e2e\.inbox%40example\.com#all\/thread-e2e/);
+
+  // Approve as-is: it becomes a real item.
+  await quiz.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByText(`Added “DBMS Quiz 2 (${p})”`)).toBeVisible();
+  await expect(quiz).toHaveCount(0);
+
+  // Edit then approve.
+  const hack = card("HackBITS registration");
+  await hack.getByRole("button", { name: "Edit" }).click();
+  await hack.getByLabel("Title").fill(`HackBITS signup (${p})`);
+  await hack.getByLabel("Priority").selectOption("1");
+  await hack.getByRole("button", { name: "Save and approve" }).click();
+  await expect(page.getByText(`Added “HackBITS signup (${p})”`)).toBeVisible();
+
+  // Dismiss, then Undo brings it back.
+  const news = card("Newsletter deadline");
+  await news.getByRole("button", { name: "Dismiss" }).click();
+  await expect(news).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.reload();
+  await expect(card("Newsletter deadline")).toBeVisible();
+
+  // The approved ones are in the tracker, linked to their email.
+  await page.goto(`/list?q=${encodeURIComponent(`(${p})`)}`);
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `DBMS Quiz 2 (${p})` })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `HackBITS signup (${p})` })).toBeVisible();
+});
+
+test("Settings shows the Gmail connection and filter rules", async ({ page }) => {
+  await page.goto("/settings#gmail");
+  const gmail = page.locator("section", { has: page.getByRole("heading", { name: "Gmail", exact: true }) });
+  await expect(gmail).toContainText("Connected as e2e.inbox@example.com");
+  const value = `club${Date.now()}.example.org`;
+  await gmail.getByLabel("Rule").selectOption("block");
+  await gmail.getByLabel("Match").selectOption("domain");
+  await gmail.getByLabel("Value").fill(value);
+  await gmail.getByRole("button", { name: "Add rule" }).click();
+  await expect(gmail.getByText(value)).toBeVisible();
+  await gmail.getByRole("button", { name: `Remove ${value}` }).click();
+  await expect(gmail.getByText(value)).toHaveCount(0);
+});

@@ -4,6 +4,7 @@ import { Page } from "@/components/page";
 import { InstallAppButton } from "@/components/pwa/install-button";
 import { AreasEditor } from "@/components/settings/areas-editor";
 import { ClaudeSettings } from "@/components/settings/claude-settings";
+import { GmailSettings } from "@/components/settings/gmail-settings";
 import { GoogleCalendarSettings } from "@/components/settings/google-calendar";
 import { NotificationDevices } from "@/components/settings/notification-devices";
 import { ReminderSettings } from "@/components/settings/reminder-settings";
@@ -17,6 +18,7 @@ import { listConnectedApps } from "@/server/services/connected-apps";
 import { listArchivedAreas, listAreas } from "@/server/services/areas";
 import { countSyncFailures } from "@/server/services/calendar-sync";
 import { listDevices } from "@/server/services/devices";
+import { listGmailFilters } from "@/server/services/gmail";
 import { getConnection, isGoogleConfigured } from "@/server/services/google";
 import { constantsOf } from "@/server/services/reminders";
 import { getSettings } from "@/server/services/settings";
@@ -61,9 +63,13 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     listDevices(),
   ]);
   const [apps, tokens] = [await listConnectedApps(user.id), await listApiTokens()];
+  const gmail = await getConnection("gmail");
+  const gmailFilters = await listGmailFilters();
   const e = env();
   const pushKey = e.NEXT_PUBLIC_VAPID_PUBLIC_KEY && e.VAPID_PRIVATE_KEY && e.VAPID_SUBJECT ? e.NEXT_PUBLIC_VAPID_PUBLIC_KEY : null;
-  const googleResult = (await searchParams).google;
+  const params = await searchParams;
+  const googleResult = params.google;
+  const gmailResult = params.gmail;
 
   return (
     <Page title="Settings">
@@ -138,6 +144,28 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
               failedItems={failedItems}
               result={typeof googleResult === "string" ? googleResult : null}
               appName={APP_NAME}
+            />
+          </div>
+        </Section>
+
+        <Section title="Gmail" description="Finds deadlines and events in your email and puts them in the Review inbox for you to check.">
+          <div id="gmail" className="scroll-mt-20">
+            <GmailSettings
+              configured={isGoogleConfigured()}
+              connection={
+                gmail
+                  ? {
+                      googleEmail: gmail.googleEmail,
+                      status: gmail.status,
+                      lastSyncAt: gmail.lastSyncAt?.toISOString() ?? null,
+                      lastError: gmail.lastError,
+                    }
+                  : null
+              }
+              calendarEmail={calendar?.googleEmail ?? null}
+              scanHours={settings.gmailScanHours}
+              filters={gmailFilters}
+              result={typeof gmailResult === "string" ? gmailResult : null}
             />
           </div>
         </Section>

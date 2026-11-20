@@ -5,6 +5,7 @@ import { APP_NAME, APP_TIMEZONE } from "@/lib/config";
 import { env } from "@/lib/env";
 import { anchorDate, HORIZONS } from "@/lib/horizon";
 import { resolveRepeat, resolveWhen } from "@/lib/mcp/when";
+import type { CandidateEditInput } from "@/lib/validation/candidates";
 import { describeRecurrence, parseRRule } from "@/lib/recurrence";
 import { addLocalDays, daysBetween, localDateOf, localParts } from "@/lib/time";
 import { NotFoundError, ValidationError } from "../errors";
@@ -21,6 +22,7 @@ import {
   updateItem,
   type ItemView,
 } from "../services/items";
+import { approveCandidate, listCandidates, mergeCandidate, rejectCandidate } from "../services/candidates";
 import { getItemReminders, setItemReminders } from "../services/reminders";
 
 /**
@@ -405,6 +407,104 @@ export function createOrbitServer(): McpServer {
         const result = await setItemReminders(input, c);
         return { mode: result.mode, next_reminders: result.upcoming };
       }),
+  );
+
+  // ---------------------------------------------------------------------------
+  // Review inbox (dates found in Gmail; nothing is added until approved)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    "get_review_inbox",
+    {
+      title: "Review inbox",
+      description:
+        "Dates found in the user's email that are waiting for approval: title, date, where it came from (sender, subject, the exact sentence) and a likely duplicate if one exists. Show these to the user and let them decide; don't approve without asking.",
+      annotations: { readOnlyHint: true },
+    },
+    async () =>
+      run(async () => {
+        const pending = await listCandidates("pending");
+        return {
+          count: pending.length,
+          candidates: pending.map((c) => ({
+            id: c.id,
+            title: c.title,
+            type: c.type,
+            ...(c.type === "task"
+              ? { due: c.dueAt ? fmt(c.dueAt, c.allDay) : null }
+              : { start: c.startAt ? fmt(c.startAt, c.allDay) : null, end: c.endAt ? fmt(c.endAt, c.allDay) : null }),
+            suggested_area: c.suggestedArea?.slug ?? null,
+            confidence: c.confidence,
+            snippet: c.snippet,
+            email: { from: c.emailFrom, subject: c.emailSubject, url: c.gmailUrl },
+            likely_duplicate_of: c.duplicateOf ? { id: c.duplicateOf.id, title: c.duplicateOf.title } : null,
+          })),
+        };
+      }),
+  );
+
+  server.registerTool(
+    "approve_candidate",
+    {
+      title: "Approve a suggestion",
+      description:
+        'Add a Review-inbox suggestion to the tracker (with its calendar event and reminders), as-is or corrected. Example: {"id": "…"} or {"id": "…", "title": "OS quiz 2", "when": "27 Nov 5:30pm", "area": "academics"}. Only after the user agrees.',
+      inputSchema: z.object({
+        id: z.uuid(),
+        title: z.string().min(1).max(300).optional(),
+        type: z.enum(["task", "event"]).optional().describe("task = deadline, event = has a start time"),
+        when: z.string().optional().describe(`Corrected date/time. ${WHEN_TEXT}`),
+        area: z.string().nullable().optional().describe("Area slug, or null for none"),
+        priority: PRIORITY.optional(),
+      }),
+    },
+    async (args) =>
+      run(async () => {
+        const c = ctx();
+        const hasEdits = args.title !== undefined || args.type !== undefined || args.when !== undefined || args.area !== undefined || args.priority !== undefined;
+        let edits: CandidateEditInput | undefined;
+        if (hasEdits) {
+          const [current] = (await listCandidates("pending")).filter((x) => x.id === args.id);
+          if (!current) throw new NotFoundError("That suggestion isn't waiting in the inbox");
+          const w = args.when ? when(args.when, c.now) : null;
+          const start = w?.start ?? current.dueAt ?? current.startAt;
+          if (!start) throw new ValidationError("Give a date with `when`");
+          const allDay = w ? w.allDay : current.allDay;
+          const parts = localParts(start);
+          const end = w?.end ?? (w ? null : current.endAt);
+          edits = {
+            title: args.title ?? current.title,
+            type: args.type ?? current.type,
+            date: parts.date,
+            time: allDay ? "" : parts.time,
+            endTime: end && !allDay ? localParts(end).time : "",
+            areaId: args.area === undefined ? current.suggestedAreaId : ((await areaId(args.area)) ?? null),
+            priority: args.priority ?? 2,
+          };
+        }
+        const item = await approveCandidate({ id: args.id, edits }, c);
+        return { added: present(item, c.now) };
+      }),
+  );
+
+  server.registerTool(
+    "merge_candidate",
+    {
+      title: "Merge a suggestion into an item",
+      description: "The suggestion is about an item the user already has (often its likely_duplicate_of): attach the email to that item instead of adding a new one.",
+      inputSchema: z.object({ id: z.uuid(), item_id: z.uuid() }),
+    },
+    async ({ id, item_id }) => run(async () => ({ merged_into: present(await mergeCandidate({ id, itemId: item_id }, ctx()), new Date()) })),
+  );
+
+  server.registerTool(
+    "reject_candidate",
+    {
+      title: "Dismiss a suggestion",
+      description: "Remove a suggestion from the Review inbox without adding anything (it can be restored in the app).",
+      inputSchema: z.object({ id: z.uuid() }),
+    },
+    async ({ id }) => run(async () => ({ dismissed: await rejectCandidate(id, ctx()) })),
   );
 
   return server;
