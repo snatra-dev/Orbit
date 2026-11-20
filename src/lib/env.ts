@@ -39,6 +39,11 @@ export const envSchema = z.object({
   /** Phase 5b: optional Telegram bot from @BotFather, and the secret Telegram echoes on webhook calls. */
   TELEGRAM_BOT_TOKEN: optional(z.string().regex(/^\d+:[\w-]{30,}$/, "doesn't look like a bot token from @BotFather")),
   TELEGRAM_WEBHOOK_SECRET: optional(z.string().regex(/^[A-Za-z0-9_-]{16,256}$/, "use 16–256 letters, digits, _ or -")),
+  /** Phase 7b: optional AI extractor for Gmail (off unless GMAIL_LLM_EXTRACTOR=1 and a key is set). */
+  ANTHROPIC_API_KEY: optional(z.string()),
+  GMAIL_LLM_EXTRACTOR: optional(z.enum(["0", "1"])),
+  /** Emails per day the AI extractor may read; beyond that the free extractor takes over. */
+  GMAIL_LLM_DAILY_CAP: z.coerce.number().int().min(0).max(1000).default(50),
   ALLOWED_EMAILS: z
     .string()
     .transform((raw) => parseAllowedEmails(raw))

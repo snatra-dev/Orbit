@@ -161,4 +161,7 @@ The Gmail connection is a `google_connections` row with `purpose = gmail`; `gmai
 `kind` (`allow` / `block`), `match_type` (`sender` / `domain` / `keyword`), `value`. Unique on all three.
 
 ### `llm_usage`
-`local_date date unique`, `emails_processed int` — enforces the daily cap.
+`local_date date unique`, `emails_processed int` — enforces the daily cap (incremented atomically before each AI call: `update … where emails_processed < cap`).
+
+### `settings.gmail_digest_enabled` (migration `0007_gmail_digest.sql`)
+boolean, default true — email a digest after a scan finds something. `channel_email` (from Phase 1) is now used for the reminder email.

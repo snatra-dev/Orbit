@@ -6,7 +6,15 @@ import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { ScanButton } from "@/components/inbox/scan-button";
 import { Button } from "@/components/ui/button";
-import { addGmailFilterAction, disconnectGmailAction, removeGmailFilterAction, setGmailScanHoursAction } from "@/server/actions/inbox";
+import {
+  addGmailFilterAction,
+  disconnectGmailAction,
+  removeGmailFilterAction,
+  setGmailDigestAction,
+  setGmailScanHoursAction,
+  setLlmExtractorAction,
+} from "@/server/actions/inbox";
+import { Switch } from "./switch";
 import type { ActionResult } from "@/server/actions/items";
 
 type Filter = { id: string; kind: "allow" | "block"; matchType: "sender" | "domain" | "keyword"; value: string };
@@ -16,6 +24,9 @@ export type GmailSettingsProps = {
   connection: { googleEmail: string; status: "ok" | "needs_reconnect"; lastSyncAt: string | null; lastError: string | null } | null;
   calendarEmail: string | null;
   scanHours: number;
+  digest: boolean;
+  /** Null when the AI extractor isn't configured in the environment. */
+  ai: { enabled: boolean; used: number; cap: number } | null;
   filters: Filter[];
   result: string | null;
 };
@@ -41,7 +52,7 @@ function when(iso: string | null) {
   return new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 }
 
-export function GmailSettings({ configured, connection, calendarEmail, scanHours, filters, result }: GmailSettingsProps) {
+export function GmailSettings({ configured, connection, calendarEmail, scanHours, digest, ai, filters, result }: GmailSettingsProps) {
   const [pending, startTransition] = useTransition();
   const [draft, setDraft] = useState<{ kind: Filter["kind"]; matchType: Filter["matchType"]; value: string }>({
     kind: "allow",
@@ -152,6 +163,27 @@ export function GmailSettings({ configured, connection, calendarEmail, scanHours
           ))}
         </select>
       </div>
+
+      <div className="flex items-start justify-between gap-4 border-t pt-4">
+        <div>
+          <p className="font-medium">Email me a digest</p>
+          <p className="text-muted-foreground">After a scan finds something: every new date, its source and the exact sentence, with a link to the Review inbox.</p>
+        </div>
+        <Switch checked={digest} label="Email me a digest" disabled={pending} onChange={(on) => act(() => setGmailDigestAction(on), on ? "Digest on" : "Digest off")} />
+      </div>
+
+      {ai ? (
+        <div className="flex items-start justify-between gap-4 border-t pt-4">
+          <div>
+            <p className="font-medium">AI extractor (Claude Haiku)</p>
+            <p className="text-muted-foreground">
+              Better at unusual wording; costs a little per email. Up to {ai.cap} emails a day, then the free extractor takes over.
+              Today: <span className="tabular-nums">{ai.used}</span> of {ai.cap}.
+            </p>
+          </div>
+          <Switch checked={ai.enabled} label="AI extractor" disabled={pending} onChange={(on) => act(() => setLlmExtractorAction(on), on ? "AI extractor on" : "AI extractor off")} />
+        </div>
+      ) : null}
 
       <div className="space-y-3 border-t pt-4">
         <div>

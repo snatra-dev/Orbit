@@ -87,6 +87,8 @@ export const settings = pgTable(
     telegramLinkExpiresAt: timestamp("telegram_link_expires_at", { withTimezone: true }),
     gmailScanHours: integer("gmail_scan_hours").notNull().default(4),
     llmExtractorEnabled: boolean("llm_extractor_enabled").notNull().default(false),
+    /** Phase 7b: email a digest of new Review-inbox suggestions after a scan. */
+    gmailDigestEnabled: boolean("gmail_digest_enabled").notNull().default(true),
     theme: text("theme").notNull().default("dark"),
     ...timestamps,
   },

@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–6 and 7a are complete and committed. 7a = Gmail → Review inbox: read-only connect, scans (history cursor), the free keyword+date extractor, duplicate detection, inbox with approve / edit / merge / dismiss (+ undo), sidebar count, Settings → Gmail (scan interval, filters), Claude inbox tools. Phases 1–6: Phase 6 = Claude/MCP: `/api/mcp` with 10 tools over the services, Orbit as its own OAuth server for Claude's connector (CIMD, consent screen, refresh tokens, immediate disconnect), personal tokens for Claude Code, Settings → Claude. Phases 1–5 (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 7b — optional AI extractor (Anthropic API, Haiku-class model, structured output, confidence, `GMAIL_LLM_EXTRACTOR=1`, daily cap via `llm_usage`, Settings toggle `llm_extractor_enabled`), digest email of new suggestions via `gmail.send`, optional daily reminder email (`channel_email`). Check the current Anthropic SDK/model docs first (use the claude-api skill). Then Phase 8 (ship it). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–7 are complete and committed. 7b = optional AI extractor (Claude Haiku 5.5, daily cap, falls back to the free one), digest email of new suggestions, daily reminder by email — all email through the user's Gmail. 7a: 7a = Gmail → Review inbox: read-only connect, scans (history cursor), the free keyword+date extractor, duplicate detection, inbox with approve / edit / merge / dismiss (+ undo), sidebar count, Settings → Gmail (scan interval, filters), Claude inbox tools. Phases 1–6: Phase 6 = Claude/MCP: `/api/mcp` with 10 tools over the services, Orbit as its own OAuth server for Claude's connector (CIMD, consent screen, refresh tokens, immediate disconnect), personal tokens for Claude Code, Settings → Claude. Phases 1–5 (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 8 — Ship it: security review (every route checks the allowlist, MCP auth, no secrets on the client, RLS), error handling, rate limits, Vercel deploy (**ask the user before deploying anything public**), the scheduler (pg_cron) and webhook setup, full README setup guide. Most of Phase 8 needs the user's accounts (Supabase, Google, Vercel). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -18,8 +18,16 @@ Last updated: 2026-11-20
 - [x] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
 - [x] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, connector instructions (`docs/SETUP.md` → Phase 6; README in Phase 8), end-to-end test.
 - [x] **7a. Gmail → Review inbox** — read-only connect, cursor scan, heuristic extractor, Review inbox (approve / edit / merge / dismiss), duplicates, filters, Claude inbox tools.
-- [ ] **7b. Optional AI extractor + emails** — LLM extractor with daily cap, digest email, optional reminder email.
+- [x] **7b. Optional AI extractor + emails** — LLM extractor with daily cap, digest email, optional reminder email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 7b — what exists now
+
+- `src/server/services/llm-extractor.ts`: Claude Haiku 5.5 via `@anthropic-ai/sdk` 1.5.0 (`messages.parse` + zod schema, effort low), prompt with today's IST date, the sent date and the area slugs; output re-checked (future only, areas validated, unverifiable snippet → lower confidence); daily cap via `llm_usage`; null on off / cap / refusal / error → heuristic extractor. Settings → Gmail shows the switch and today's count only when `GMAIL_LLM_EXTRACTOR=1` + key.
+- `src/server/services/email.ts` + `src/lib/email/mime.ts`: send to the connected Gmail's own address (needs `gmail.send`). Digest after a scan with new finds (each suggestion once; Settings switch, default on). Reminder channel `email` (Settings → Reminders → Also by email; always one combined email). Migration `0007_gmail_digest.sql`.
+- Tests: 226 unit/service + 22 Playwright.
+
+Verified: lint, typecheck, unit tests (fake model incl. cap/refusal/failure fallback, MIME, digest once, switch, reminder email), Playwright. **Not verified:** a real Anthropic API call (no key here; the user decides whether to pay for it) and real sending through Gmail.
 
 ## Phase 7a — what exists now
 
@@ -139,6 +147,13 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 7b
+
+- Model `claude-haiku-5-5` (brief: small, cheap model) at low effort; the AI extractor is a fallback-safe add-on: any failure or refusal uses the free extractor.
+- `@anthropic-ai/sdk` pinned to 1.5.0 (newer releases were 1–4 days old).
+- Email goes through the user's own Gmail (`gmail.send`), not Resend: one less account. Reminder emails are always one combined email per day.
+- The digest goes out after any scan that found something, listing only suggestions not emailed before.
 
 ## Decisions made in Phase 7a (details in `CLAUDE.md`)
 
@@ -276,6 +291,8 @@ Phase 6 (Claude) — `docs/SETUP.md` → Phase 6:
 Phase 7 (Gmail) — `docs/GOOGLE_SETUP.md` → Gmail (Phase 7):
 - [ ] Forward college mail to the integration account (if it's the personal Gmail).
 - [ ] Settings → Gmail → Connect Gmail; check the Review inbox; optionally add Only read / Ignore rules.
+
+Phase 7b (optional) — `docs/SETUP.md` → Phase 7b: Anthropic API credits + key in `.env.local` with `GMAIL_LLM_EXTRACTOR=1`, then Settings → Gmail → AI extractor. Reminder email: Settings → Reminders → Also by email.
 
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 

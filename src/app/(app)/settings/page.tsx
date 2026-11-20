@@ -19,6 +19,7 @@ import { listArchivedAreas, listAreas } from "@/server/services/areas";
 import { countSyncFailures } from "@/server/services/calendar-sync";
 import { listDevices } from "@/server/services/devices";
 import { listGmailFilters } from "@/server/services/gmail";
+import { isLlmAvailable, llmUsageToday } from "@/server/services/llm-extractor";
 import { getConnection, isGoogleConfigured } from "@/server/services/google";
 import { constantsOf } from "@/server/services/reminders";
 import { getSettings } from "@/server/services/settings";
@@ -65,6 +66,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   const [apps, tokens] = [await listConnectedApps(user.id), await listApiTokens()];
   const gmail = await getConnection("gmail");
   const gmailFilters = await listGmailFilters();
+  const aiUsage = isLlmAvailable() ? await llmUsageToday(new Date()) : null;
   const e = env();
   const pushKey = e.NEXT_PUBLIC_VAPID_PUBLIC_KEY && e.VAPID_PRIVATE_KEY && e.VAPID_SUBJECT ? e.NEXT_PUBLIC_VAPID_PUBLIC_KEY : null;
   const params = await searchParams;
@@ -93,6 +95,8 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             reminderTime={settings.reminderTime}
             combined={settings.remindersCombined}
             channelPush={settings.channelPush}
+            channelEmail={settings.channelEmail}
+            gmailConnected={gmail?.status === "ok"}
             constants={constantsOf(settings)}
           />
         </Section>
@@ -164,6 +168,8 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
               }
               calendarEmail={calendar?.googleEmail ?? null}
               scanHours={settings.gmailScanHours}
+              digest={settings.gmailDigestEnabled}
+              ai={aiUsage ? { enabled: settings.llmExtractorEnabled, ...aiUsage } : null}
               filters={gmailFilters}
               result={typeof gmailResult === "string" ? gmailResult : null}
             />

@@ -1,0 +1,1 @@
+ALTER TABLE "settings" ADD COLUMN "gmail_digest_enabled" boolean DEFAULT true NOT NULL;

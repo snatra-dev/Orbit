@@ -12,6 +12,9 @@ export type ReminderSettingsProps = {
   reminderTime: string;
   combined: boolean;
   channelPush: boolean;
+  channelEmail: boolean;
+  /** Email reminders go through the connected Gmail. */
+  gmailConnected: boolean;
   constants: ReminderConstants;
 };
 
@@ -39,13 +42,14 @@ export function ReminderSettings(props: ReminderSettingsProps) {
   const [time, setTime] = useState(props.reminderTime.slice(0, 5));
   const [combined, setCombined] = useState(props.combined);
   const [channelPush, setChannelPush] = useState(props.channelPush);
+  const [channelEmail, setChannelEmail] = useState(props.channelEmail);
   const [c, setC] = useState<ReminderConstants>({ ...DEFAULT_CONSTANTS, ...props.constants });
   const [pending, startTransition] = useTransition();
   const examples = useMemo(() => [3, 8, 20, 45, 90].map((d) => ({ d, text: preview(d, c) })), [c]);
 
   const save = () =>
     startTransition(async () => {
-      const res = await saveReminderSettingsAction({ reminderTime: time, remindersCombined: combined, channelPush, constants: c });
+      const res = await saveReminderSettingsAction({ reminderTime: time, remindersCombined: combined, channelPush, channelEmail, constants: c });
       if (res.ok) toast.success("Reminder settings saved");
       else toast.error(res.error);
     });
@@ -90,6 +94,18 @@ export function ReminderSettings(props: ReminderSettingsProps) {
           <p className="text-muted-foreground">Phone and laptop (web push). Telegram has its own switch below.</p>
         </div>
         <Switch checked={channelPush} onChange={setChannelPush} label="Notifications on my devices" />
+      </div>
+
+      <div className="flex items-start justify-between gap-4 border-t pt-4">
+        <div className="text-sm">
+          <p className="font-medium">Also by email</p>
+          <p className="text-muted-foreground">
+            {props.gmailConnected
+              ? "The same daily reminder, sent from your connected Gmail to itself."
+              : "Connect Gmail (below) to get the daily reminder by email too."}
+          </p>
+        </div>
+        <Switch checked={channelEmail} onChange={setChannelEmail} label="Daily reminder by email" disabled={!props.gmailConnected && !channelEmail} />
       </div>
 
       <details className="group border-t pt-4">

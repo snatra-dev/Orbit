@@ -349,3 +349,36 @@ Click-by-click in [`docs/GOOGLE_SETUP.md`](GOOGLE_SETUP.md) → **Gmail (Phase 7
 Gmail → **Connect Gmail**, then check the **Review inbox**. Locally, scans run when you press
 **Scan now**. Once deployed, the scheduler scans every few hours (Settings → Gmail → Check new
 mail every …).
+
+---
+
+## Phase 7b — digest, reminder email, optional AI extractor
+
+**Digest and reminder email: nothing to set up.** They're sent from your connected Gmail to
+itself (that's why Gmail asked for "send email on your behalf").
+- The digest is on by default: Settings → Gmail → **Email me a digest**.
+- The daily reminder by email is off by default: Settings → Reminders → **Also by email**.
+
+**AI extractor (optional, costs money).** The free extractor handles normal college mail well.
+The AI one (Claude Haiku 5.5) is better with unusual wording.
+- **Cost:** about $0.0005 per email. At the default cap of 50 emails a day that's under $1 a
+  month, and the cap means it can't run away.
+- **Credits:** Anthropic API credits are prepaid (the smallest top-up is a few dollars), so
+  this is the one part of Orbit that isn't free.
+
+To turn it on:
+
+1. <https://console.anthropic.com> → sign up → **Billing** → add credits.
+2. **API keys** → **Create key** → name it `orbit` → copy it.
+3. In `.env.local`:
+
+   ```
+   ANTHROPIC_API_KEY=<the key>
+   GMAIL_LLM_EXTRACTOR=1
+   GMAIL_LLM_DAILY_CAP=50
+   ```
+
+4. Restart, then Settings → Gmail → **AI extractor** on. The same section shows today's count.
+
+Turning it off (or removing the key) switches straight back to the free extractor. What it
+finds still waits in the Review inbox like everything else.

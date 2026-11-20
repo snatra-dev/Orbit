@@ -2,7 +2,6 @@ import "server-only";
 import { asc, eq } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, shouldRead, type GmailFilter } from "@/lib/extract/filters";
-import type { Extractor } from "@/lib/extract/types";
 import { parseGmailMessage } from "@/lib/gmail/message";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
@@ -10,7 +9,9 @@ import { NotFoundError, ValidationError } from "../errors";
 import { GoogleApiError, type GmailMessageRef } from "../integrations/google";
 import { listAreas } from "./areas";
 import { addCandidates } from "./candidates";
+import { sendDigest } from "./email";
 import { getConnection, gmailClient, updateConnection } from "./google";
+import { extractWithLlm } from "./llm-extractor";
 import { getSettings } from "./settings";
 
 /**
@@ -29,9 +30,11 @@ const SKIP_LABELS = new Set(["SENT", "DRAFT", "SPAM", "TRASH", "CATEGORY_PROMOTI
 
 export type ScanResult = { messages: number; read: number; found: number; truncated: boolean };
 
-/** Extractor in use: the heuristic one; Phase 7b adds the optional AI extractor. */
-function extractor(): Extractor {
-  return heuristicExtractor;
+/** The AI extractor when it's on and within today's cap; otherwise the free heuristic one. */
+async function extract(email: ReturnType<typeof parseGmailMessage>, opts: { now: Date; areaSlugs: readonly string[] }) {
+  const ai = await extractWithLlm(email, opts);
+  if (ai) return { found: ai, by: "llm" as const };
+  return { found: await heuristicExtractor.extract(email, opts), by: heuristicExtractor.name };
 }
 
 async function newMessageIds(cursor: string | null): Promise<{ refs: GmailMessageRef[]; nextCursor: string; truncated: boolean }> {
@@ -68,7 +71,6 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
   const gmail = gmailClient();
   const filters = await listGmailFilters();
   const areaSlugs = (await listAreas()).map((a) => a.slug);
-  const ex = extractor();
 
   const { refs, nextCursor, truncated } = await newMessageIds(conn.gmailHistoryId);
   const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated };
@@ -79,8 +81,8 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
       const email = parseGmailMessage(raw);
       if (!shouldRead(email, filters)) continue;
       result.read++;
-      const found = await ex.extract(email, { now: ctx.now, areaSlugs });
-      result.found += await addCandidates(email, found, ex.name, ctx);
+      const { found, by } = await extract(email, { now: ctx.now, areaSlugs });
+      result.found += await addCandidates(email, found, by, ctx);
     } catch (error) {
       // A deleted message (404) or one odd email shouldn't stop the scan.
       if (error instanceof GoogleApiError && error.status === 404) continue;
@@ -88,6 +90,7 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
     }
   }
   await updateConnection("gmail", { lastSyncAt: ctx.now, lastError: null });
+  if (result.found) await sendDigest().catch((e: unknown) => console.error("Digest failed:", e));
   // Only move the cursor when everything since it was read; otherwise the next scan resumes.
   if (!truncated) await db().update(schema.googleConnections).set({ gmailHistoryId: nextCursor }).where(eq(schema.googleConnections.purpose, "gmail"));
   return result;

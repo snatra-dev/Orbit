@@ -50,6 +50,13 @@
       "when": 1795166960782,
       "tag": "0006_gmail_candidates",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795177110701,
+      "tag": "0007_gmail_digest",
+      "breakpoints": true
     }
   ]
 }
