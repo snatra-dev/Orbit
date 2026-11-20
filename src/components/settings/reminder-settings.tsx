@@ -87,7 +87,7 @@ export function ReminderSettings(props: ReminderSettingsProps) {
       <div className="flex items-start justify-between gap-4 border-t pt-4">
         <div className="text-sm">
           <p className="font-medium">Notifications on my devices</p>
-          <p className="text-muted-foreground">Phone and laptop (web push). Telegram comes next.</p>
+          <p className="text-muted-foreground">Phone and laptop (web push). Telegram has its own switch below.</p>
         </div>
         <Switch checked={channelPush} onChange={setChannelPush} label="Notifications on my devices" />
       </div>

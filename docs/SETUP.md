@@ -226,3 +226,63 @@ failing doesn't cost a day's reminder (the tick never sends twice):
 | The tick answers `401` | The `Authorization` header doesn't match `CRON_SECRET` exactly (`Bearer ` + secret) |
 | The tick answers `503` | `CRON_SECRET` isn't set |
 | `"reminders": {"status": "not_yet"}` | The reminder time hasn't passed yet today (India time) |
+
+---
+
+## Phase 5b — Telegram (optional)
+
+A Telegram bot gets the same daily reminder. On Android it's often more reliable than Chrome's
+notifications, which the phone can delay to save battery. Skip this if push works well for you.
+
+### 1. Create the bot (2 minutes, in Telegram)
+
+1. In Telegram, search for **@BotFather** (blue tick) and open it → **Start**.
+2. Send `/newbot`.
+3. Name: anything, e.g. `Orbit reminders`.
+4. Username: must end in `bot` and be unused, e.g. `yourname_orbit_bot`.
+5. BotFather replies with a **token** like `123456789:AA...`. Treat it like a password: whoever
+   has it controls the bot.
+
+### 2. Put it in `.env.local`
+
+```
+TELEGRAM_BOT_TOKEN=<the token>
+```
+
+Restart `npm run dev`.
+
+### 3. Link your chat
+
+1. Settings → **Telegram** → **Link Telegram**. A 6-character code appears.
+2. **Open in Telegram** (or open your bot yourself) and send `/start CODE`. When you use the
+   link, Telegram's own **Start** button sends it for you.
+3. Back in Settings → **I've sent it**. It says "Telegram linked", and the bot confirms in the chat.
+4. **Send test message**.
+
+Only the chat that sent the code is ever listened to; messages from anyone else are ignored.
+
+### 4. After deploying (Phase 8)
+
+Locally, Orbit checks for messages when you press **I've sent it**. Once deployed, Telegram
+can deliver button taps (Mark done / Snooze) straight to the app:
+
+1. Generate a webhook secret:
+
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
+   ```
+
+2. Add `TELEGRAM_WEBHOOK_SECRET=<it>` to Vercel's environment variables, and redeploy.
+3. Settings → Telegram → **Connect buttons (webhook)**.
+
+Until then, a button tap under a reminder only takes effect the next time you press
+**I've sent it**, so use the app instead.
+
+### If something goes wrong
+
+| Symptom | Likely cause |
+|---|---|
+| "doesn't look like a bot token" on start | The token was copied incompletely; copy it again from BotFather |
+| "Not received yet" | The code wasn't sent yet, was mistyped, or is older than 15 minutes. Press Link Telegram again |
+| Linking fails after deploying | A webhook is set, so polling can't see messages. Press **Connect buttons (webhook)** and send the code again |
+| Test says it couldn't send | You blocked or deleted the bot chat. Open it, press Start, link again |

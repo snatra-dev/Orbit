@@ -47,10 +47,16 @@ export async function sendPushToAll(payload: PushPayload): Promise<DeliveryResul
   return result;
 }
 
-/** Best-effort alert (e.g. Google access broke). Telegram joins in Phase 5b. */
+/** Best-effort alert (e.g. Google access broke) on every channel that's on. */
 export async function notifyAll(payload: PushPayload): Promise<void> {
   try {
     await sendPushToAll(payload);
+    // Imported lazily: telegram → items → calendar sync → google → this file.
+    const { sendTelegram } = await import("./telegram");
+    const { getSettings } = await import("./settings");
+    if (!(await getSettings()).channelTelegram) return;
+    const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    await sendTelegram(`<b>${esc(payload.title)}</b>\n${esc(payload.body)}`);
   } catch (error) {
     console.error("Notification failed:", error);
   }

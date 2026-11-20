@@ -74,3 +74,14 @@ export function buildReminderMessages(items: DueItem[], opts: { combined: boolea
 function capitalise(s: string) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** The same message for Telegram (HTML mode): bold title, one bullet per item. */
+export function toTelegramText(message: ReminderMessage, appUrl: string): string {
+  const lines = message.body.split(" · ");
+  const body = lines.length > 1 ? lines.map((l) => `• ${escapeHtml(l)}`).join("\n") : escapeHtml(message.body);
+  // Telegram only turns http(s) links into links; localhost addresses are left out.
+  const link = /^https:\/\//.test(appUrl) ? `\n\n<a href="${appUrl.replace(/\/$/, "")}${message.url}">Open ${escapeHtml(APP_NAME)}</a>` : "";
+  return `<b>${escapeHtml(message.title)}</b>\n${body}${link}`;
+}

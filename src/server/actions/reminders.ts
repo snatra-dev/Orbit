@@ -6,6 +6,8 @@ import { requireUser } from "../auth";
 import { NotFoundError, UnauthorizedError, ValidationError } from "../errors";
 import * as devices from "../services/devices";
 import * as reminders from "../services/reminders";
+import { updateSettings } from "../services/settings";
+import * as telegramService from "../services/telegram";
 import type { ActionResult } from "./items";
 
 /** Settings → Reminders / Notifications, and the sheet's Reminders section. Thin adapters. */
@@ -59,4 +61,43 @@ export async function getItemRemindersAction(id: string) {
 
 export async function setItemRemindersAction(input: ItemRemindersInput) {
   return run((ctx) => reminders.setItemReminders(input, ctx));
+}
+
+// Telegram (Phase 5b)
+
+export async function startTelegramLinkAction() {
+  return run((ctx) => telegramService.startLink(ctx), false);
+}
+
+/** Local development: look for the /start code without a webhook. */
+export async function checkTelegramLinkAction() {
+  return run((ctx) => telegramService.pollUpdates(ctx));
+}
+
+export async function unlinkTelegramAction() {
+  return run(async () => {
+    await telegramService.unlink();
+    return null;
+  });
+}
+
+export async function sendTestTelegramAction() {
+  return run(async () => {
+    await reminders.sendTestTelegram();
+    return null;
+  }, false);
+}
+
+export async function setTelegramChannelAction(on: boolean) {
+  return run(async () => {
+    await updateSettings({ channelTelegram: on });
+    return null;
+  });
+}
+
+export async function registerTelegramWebhookAction() {
+  return run(async () => {
+    await telegramService.registerWebhook();
+    return null;
+  }, false);
 }

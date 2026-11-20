@@ -6,6 +6,7 @@ import { AreasEditor } from "@/components/settings/areas-editor";
 import { GoogleCalendarSettings } from "@/components/settings/google-calendar";
 import { NotificationDevices } from "@/components/settings/notification-devices";
 import { ReminderSettings } from "@/components/settings/reminder-settings";
+import { TelegramSettings } from "@/components/settings/telegram-settings";
 import { env } from "@/lib/env";
 import { APP_NAME } from "@/lib/config";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -96,6 +97,15 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
               lastSuccessAt: d.lastSuccessAt?.toISOString() ?? null,
               failureCount: d.failureCount,
             }))}
+          />
+        </Section>
+
+        <Section title="Telegram" description="Optional backup channel: the same daily reminder as a Telegram message.">
+          <TelegramSettings
+            configured={Boolean(e.TELEGRAM_BOT_TOKEN)}
+            linked={Boolean(settings.telegramChatId)}
+            enabled={settings.channelTelegram}
+            webhookPossible={Boolean(e.TELEGRAM_WEBHOOK_SECRET) && e.BETTER_AUTH_URL.startsWith("https://")}
           />
         </Section>
 

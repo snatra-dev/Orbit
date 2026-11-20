@@ -66,3 +66,13 @@ test("item panel: upcoming reminder dates and per-item choice", async ({ page })
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Reminder schedule" })).toHaveValue("off");
 });
+
+anonymous("the Telegram webhook rejects calls without Telegram's secret", async ({ request }) => {
+  const update = { update_id: 1, message: { message_id: 1, chat: { id: 1, type: "private" }, text: "/start ABCDEF" } };
+  expect((await request.post("/api/telegram/webhook", { data: update })).status()).toBe(401);
+  const forged = await request.post("/api/telegram/webhook", {
+    data: update,
+    headers: { "x-telegram-bot-api-secret-token": "guessed-secret-value" },
+  });
+  expect(forged.status()).toBe(401);
+});

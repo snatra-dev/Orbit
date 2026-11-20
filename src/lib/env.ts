@@ -36,6 +36,9 @@ export const envSchema = z.object({
   VAPID_PRIVATE_KEY: optional(z.string()),
   /** Contact for push services: `mailto:you@example.com` or an https URL. */
   VAPID_SUBJECT: optional(z.string().regex(/^(mailto:|https:\/\/)/, "must start with mailto: or https://")),
+  /** Phase 5b: optional Telegram bot from @BotFather, and the secret Telegram echoes on webhook calls. */
+  TELEGRAM_BOT_TOKEN: optional(z.string().regex(/^\d+:[\w-]{30,}$/, "doesn't look like a bot token from @BotFather")),
+  TELEGRAM_WEBHOOK_SECRET: optional(z.string().regex(/^[A-Za-z0-9_-]{16,256}$/, "use 16–256 letters, digits, _ or -")),
   ALLOWED_EMAILS: z
     .string()
     .transform((raw) => parseAllowedEmails(raw))

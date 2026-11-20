@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–4 and 5a are complete and committed. 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 5b — optional Telegram bot (link with a code shown in Settings, webhook with a secret, daily reminder + test message, Mark done / Snooze buttons). The optional reminder email waits for Phase 7 (it sends through the Gmail connection). Then Phase 6 (MCP). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–5 are complete and committed (5b: optional Telegram bot — link with a code, daily reminder + test message, Mark done / Snooze buttons, Google-broken alerts). 5a: 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 6 — Claude / MCP (`/api/mcp`, tools over the services, OAuth via Better Auth's MCP/OAuth-provider plugin + bearer token for Claude Code). Verify the Better Auth plugin and `mcp-handler` APIs against current docs first. The optional reminder email is part of Phase 7 (Gmail send). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -15,10 +15,19 @@ Last updated: 2026-11-20
 - [x] **4a. Google Calendar push** — `docs/GOOGLE_SETUP.md`; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, calendar picker, reconnect banner.
 - [x] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
 - [x] **5a. Reminders** — schedule approved (2026-11-20, as is); schedule function + tests; daily run; tick endpoint; pg_cron instructions + Vercel backup crons; web push; Settings UI; test button; per-item overrides.
-- [ ] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
+- [x] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 5b — what exists now
+
+- `src/server/integrations/telegram.ts` (Bot API via fetch; fake via `globalThis.__orbitTelegram`), `src/server/services/telegram.ts` (6-char code, 15-min expiry, stored in `settings.telegram_link_code`; `handleUpdate` links on `/start CODE` and handles `done:<id>` / `snooze:<id>` taps from the linked chat only; `pollUpdates` for local dev; `registerWebhook` needs https + `TELEGRAM_WEBHOOK_SECRET`).
+- `/api/telegram/webhook` (secret header, constant-time). The daily run sends to Telegram as a second channel with its own claims (HTML text, bullets for combined, buttons for single items, "Open Orbit" link on https). `notifyAll` (Google broke) also goes to Telegram when the channel is on.
+- Settings → Telegram: link (code, Open in Telegram, I've sent it), on/off, test, unlink, webhook button when deployed.
+- Tests: 175 unit/service + 16 Playwright.
+
+Verified: unit tests with a fake Bot API (linking, expiry, reuse, polling, taps from the linked vs another chat, daily run with buttons, retry on failure, channel switch, HTML escaping); the webhook rejects missing/forged secrets. **Not verified:** a real bot (needs the user's BotFather token).
 
 ## Phase 5a — what exists now
 
@@ -105,6 +114,11 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 5b
+
+- Linking without a webhook works by polling `getUpdates` from Settings ("I've sent it"), so Telegram is usable before deploying; the webhook is registered from Settings once on https.
+- Each channel claims its own `reminder_log` rows, so a Telegram failure retries only Telegram.
 
 ## Decisions made in Phase 5a (details in `CLAUDE.md`)
 
@@ -209,8 +223,12 @@ Phase 5 (reminders) — click-by-click in `docs/SETUP.md` → Phase 5:
 - [ ] Settings → Notifications → Turn on notifications here → Send test notification.
 - [ ] After deploying (Phase 8): Supabase pg_cron job; `CRON_SECRET` in Vercel.
 
+Phase 5b (optional Telegram) — `docs/SETUP.md` → Phase 5b:
+- [ ] Create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` in `.env.local`, link it from Settings.
+- [ ] After deploying: `TELEGRAM_WEBHOOK_SECRET` in Vercel, then Settings → Connect buttons (webhook).
+
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 
 ## Env vars
 
-In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`, and (optional, Phase 4) `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY`, (optional, Phase 5) `CRON_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (documented in `.env.example`).
+In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`, and (optional, Phase 4) `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY`, (optional, Phase 5) `CRON_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (documented in `.env.example`).

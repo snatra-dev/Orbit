@@ -1,6 +1,7 @@
 import "server-only";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { buildReminderMessages, type DueItem } from "@/lib/reminders/message";
+import { env } from "@/lib/env";
+import { buildReminderMessages, toTelegramText, type DueItem, type ReminderMessage } from "@/lib/reminders/message";
 import {
   DEFAULT_CONSTANTS,
   remindsOn,
@@ -15,6 +16,7 @@ import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { sendPushToAll } from "./notify";
 import { getSettings, updateSettings, type Settings } from "./settings";
+import { itemButtons, sendTelegram } from "./telegram";
 
 /**
  * The daily reminder run (docs/REMINDERS.md). Called by the tick every 15 minutes; it does
@@ -96,6 +98,37 @@ export async function itemsToRemind(day: LocalDate, settings: Settings): Promise
     });
 }
 
+type Channel = {
+  name: "push" | "telegram";
+  label: string;
+  nowhereNote: string;
+  /** reached = devices/chats that accepted it; nowhere = nothing set up to send to. */
+  send: (message: ReminderMessage) => Promise<{ reached: number; nowhere: boolean }>;
+};
+
+const pushChannel: Channel = {
+  name: "push",
+  label: "Push",
+  nowhereNote: "No devices have notifications switched on.",
+  async send(message) {
+    const r = await sendPushToAll(message);
+    return { reached: r.delivered, nowhere: r.devices === 0 };
+  },
+};
+
+const telegramChannel: Channel = {
+  name: "telegram",
+  label: "Telegram",
+  nowhereNote: "Telegram isn't linked.",
+  async send(message) {
+    const ok = await sendTelegram(
+      toTelegramText(message, env().BETTER_AUTH_URL),
+      message.itemId ? itemButtons(message.itemId) : undefined,
+    );
+    return { reached: ok ? 1 : 0, nowhere: false };
+  },
+};
+
 export type RunResult =
   | { status: "not_yet" | "already_done" | "in_progress" }
   | { status: "done" | "failed"; date: LocalDate; items: number; messages: number; delivered: number; note?: string };
@@ -152,23 +185,33 @@ export async function runDailyReminders(ctx: { now: Date }): Promise<RunResult> 
     let failed = false;
     const notes: string[] = [];
 
-    if (settings.channelPush && due.length) {
-      // Claim (item, day, push) first; only what we claimed is sent.
+    // Each channel claims (item, day, channel) first; only what it claimed is sent.
+    const channels: Channel[] = [];
+    if (settings.channelPush) channels.push(pushChannel);
+    if (settings.channelTelegram && settings.telegramChatId) channels.push(telegramChannel);
+
+    for (const channel of channels) {
+      if (!due.length) break;
       const claimed = await db()
         .insert(reminderLog)
-        .values(due.map((i) => ({ itemId: i.id, localDate: day, channel: "push" as const, sentAt: ctx.now })))
+        .values(due.map((i) => ({ itemId: i.id, localDate: day, channel: channel.name, sentAt: ctx.now })))
         .onConflictDoNothing()
         .returning({ itemId: reminderLog.itemId });
       const claimedIds = new Set(claimed.map((c) => c.itemId));
       const toSend = due.filter((i) => claimedIds.has(i.id));
-      const batch = buildReminderMessages(toSend, { combined: settings.remindersCombined, today: day });
-      for (const message of batch) {
-        const result = await sendPushToAll(message);
+      if (!toSend.length) continue;
+      let reached = 0;
+      let nowhere = false;
+      for (const message of buildReminderMessages(toSend, { combined: settings.remindersCombined, today: day })) {
+        const result = await channel.send(message);
         messages++;
-        delivered += result.delivered;
-        if (result.devices === 0) notes.push("No devices have notifications switched on.");
+        reached += result.reached;
+        if (result.nowhere) nowhere = true;
       }
-      if (toSend.length && delivered === 0 && !notes.length) {
+      delivered += reached;
+      if (nowhere && reached === 0) {
+        notes.push(channel.nowhereNote);
+      } else if (reached === 0) {
         // Reached nobody: release the claims so the next tick tries again.
         failed = true;
         await db()
@@ -176,11 +219,11 @@ export async function runDailyReminders(ctx: { now: Date }): Promise<RunResult> 
           .where(
             and(
               eq(reminderLog.localDate, day),
-              eq(reminderLog.channel, "push"),
+              eq(reminderLog.channel, channel.name),
               inArray(reminderLog.itemId, toSend.map((i) => i.id)),
             ),
           );
-        notes.push("No device accepted the notification; will retry.");
+        notes.push(`${channel.label} didn't go through; will retry.`);
       }
     }
 
@@ -201,6 +244,13 @@ export async function sendTestNotification() {
     tag: "test",
     url: "/settings",
   });
+}
+
+export async function sendTestTelegram() {
+  const ok = await sendTelegram(
+    ["<b>Test message</b>", "Telegram reminders work. They arrive once a day at your chosen time."].join("\n"),
+  );
+  if (!ok) throw new ValidationError("Couldn't send to Telegram. Is the chat still linked?");
 }
 
 /** Last few runs, for Settings. */
