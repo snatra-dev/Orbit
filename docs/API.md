@@ -32,8 +32,9 @@ Item detail opens as a sheet over the current view, not a separate page. Any vie
 | `GET /api/google/callback` | session + `state` | Checks state + granted scopes, stores the encrypted refresh token, finds/creates the "Orbit" calendar, back-fills items after responding; redirects to `/settings?google=connected\|denied\|missing_scopes\|expired\|api_disabled\|not_configured\|error` | 4 |
 | `POST /api/cron/tick` | `Authorization: Bearer CRON_SECRET` | Scheduler entry: reminders, Gmail scan, calendar pull, recurrence, retries, purge | 5 |
 | `GET /api/cron/tick` | same (Vercel cron sends GET) | Backup trigger | 5 |
-| `POST /api/push/subscribe`, `DELETE /api/push/subscribe` | session | Save / remove a push subscription | 5 |
-| `POST /api/push/action` | signed, single-use action token in the notification payload | "Mark done" / "Snooze" from a notification without opening the app | 5 |
+| `POST /api/push/action` | session cookie (the service worker's same-origin fetch sends it) | `{ itemId, action: "done" \| "snooze" }` from a notification's buttons. On 401/404 the worker opens the app instead | 5 |
+
+Saving/removing push subscriptions is a server action (`savePushSubscriptionAction`, `removeDeviceAction`), not a route.
 | `POST /api/telegram/webhook` | `X-Telegram-Bot-Api-Secret-Token` | Link code + bot commands | 5 |
 | `ALL /api/mcp` | OAuth access token or `api_tokens` bearer | MCP Streamable HTTP (stateless) | 6 |
 | `GET /.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server` | public | MCP auth discovery | 6 |
@@ -44,7 +45,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 
 - **items** (`src/server/actions/items.ts`) — `quickAddAction(text)`, `saveItemAction(form)` (edit sheet → `series.saveItem`: update + optional start-repeating / apply-to-later), `setStatusAction`, `pinHorizonAction`, `deleteItemAction`, `restoreItemAction` (undo), `stopRepeatingAction`, `getItemAction(id)` and `searchItemsAction(q)` (read-only, for `?item=` and the palette), `addSubtaskAction`, `updateSubtaskAction` (tick/rename), `deleteSubtaskAction`, `moveSubtaskAction`. `snoozeItemAction(id, until?)` (Phase 3; default tomorrow, `null` clears). **areas** (`src/server/actions/areas.ts`) — `createAreaAction`, `updateAreaAction` (name/#tag/colour/icon), `moveAreaAction`, `archiveAreaAction`, `restoreAreaAction`
 - **areas / tags** — `createArea`, `updateArea`, `reorderAreas`, `archiveArea`; tags are created implicitly
-- **reminders** — `setItemReminders`, `previewSchedule`, `updateReminderSettings`, `sendTestNotification(channel)`
+- **reminders** (`src/server/actions/reminders.ts`) — `saveReminderSettingsAction` (time, combined, push on/off, rule constants), `sendTestNotificationAction`, `savePushSubscriptionAction`, `removeDeviceAction`, `getItemRemindersAction(id)` (mode, config, next dates), `setItemRemindersAction({ id, mode, daysBefore? })`. The rule preview in Settings runs the pure schedule function in the browser
 - **calendar** (`src/server/actions/google.ts`) — `disconnectCalendarAction`, `setCalendarPopupsAction(on)`, `syncCalendarNowAction` (pull, then push), `setCalendarImportAction(on)`, `setShowGoogleEventsAction(on)`, `listCalendarsAction`, `chooseCalendarAction({id,name})`, `useOrbitCalendarAction`. Push sync itself is not an action: every item write calls `syncItems(ids)` in `src/server/services/calendar-sync.ts`
 - **gmail / candidates** — `scanNow`, `approveCandidate(id, edits?)`, `mergeCandidate(id, itemId)`, `rejectCandidate`, filter CRUD
 - **settings / devices** — `updateSettings`, `revokeSession`, `rotateMcpToken`, `startTelegramLink`
@@ -74,10 +75,13 @@ Items created here get `source = 'claude'`. `list_items` / `get_upcoming` result
 
 ## Scheduler tick (what `/api/cron/tick` does, in order)
 
-1. **Reminders** — if local time ≥ `settings.reminder_time` and no `reminder_runs` row for today: claim the row, compute today's due reminders, send per enabled channel, log.
-2. **Gmail scan** — if `gmail_scan_hours` elapsed since the last scan: fetch since cursor, extract, insert candidates, send a digest if any are new.
-3. **Calendar** — retry items with `gcal_sync_status in ('pending','error')`; if import is enabled, pull with the sync token.
-4. **Recurrence** — extend materialised occurrences to the 8-week window.
-5. **Housekeeping (once a day)** — purge soft-deleted items > 30 days, expired link codes, dead push subscriptions.
+Implemented in `src/server/services/tick.ts` (`runTick`):
+
+1. **Recurrence** — `materialiseAllSeries`: top up occurrences to the 8-week window.
+2. **Calendar pull** — `pullCalendarChanges` (only if import is switched on).
+3. **Calendar push** — `syncDirty`: retry failed items, push anything changed.
+4. **Reminders** — `runDailyReminders`: if India time ≥ `settings.reminder_time` and today's `reminder_runs` row isn't `done`: claim it, compute today's reminders, claim each (item, day, channel) in `reminder_log`, send, finish. A send that reached no device releases its claims and marks the run `failed`, so the next tick retries. A run stuck in `running` for 10 minutes can be taken over.
+5. **Housekeeping** — `purgeDeleted`: hard-delete items soft-deleted > 30 days ago (unlinking finished occurrences of a purged series first), drop reminder logs/runs > 90 days. Dead push subscriptions are removed when the push service answers 404/410.
+6. **Gmail scan** (Phase 7).
 
 Each step is independent (one failing doesn't block the next) and must finish well inside the Vercel function time limit; the Gmail scan is capped per tick.

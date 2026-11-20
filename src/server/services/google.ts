@@ -1,5 +1,6 @@
 import "server-only";
-import { eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { APP_NAME } from "@/lib/config";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { env } from "@/lib/env";
 import { db, schema } from "../db";
@@ -12,6 +13,7 @@ import {
   type CalendarClient,
   type OAuthClient,
 } from "../integrations/google";
+import { notifyAll } from "./notify";
 
 /**
  * Google connections (Calendar now, Gmail in Phase 7): one row per purpose, refresh token
@@ -103,10 +105,20 @@ export async function updateConnection(
 /** Google refused our refresh token: show the Reconnect banner. (Phase 5 also sends a push.) */
 export async function markNeedsReconnect(purpose: GooglePurpose, reason: string) {
   tokenCache.delete(purpose);
-  await db()
+  const changed = await db()
     .update(googleConnections)
     .set({ status: "needs_reconnect", lastError: reason })
-    .where(eq(googleConnections.purpose, purpose));
+    .where(and(eq(googleConnections.purpose, purpose), eq(googleConnections.status, "ok")))
+    .returning({ email: googleConnections.googleEmail });
+  // Only on the change from ok → broken, so it's one alert, not one per failed call.
+  if (changed.length) {
+    await notifyAll({
+      title: `Google ${purpose === "calendar" ? "Calendar" : "Gmail"} stopped syncing`,
+      body: `Google stopped accepting ${APP_NAME}'s access for ${changed[0]!.email}. Tap to reconnect.`,
+      tag: `google-${purpose}`,
+      url: "/settings#google",
+    });
+  }
 }
 
 /** Clears every item's link to a calendar event (after switching account or calendar). */

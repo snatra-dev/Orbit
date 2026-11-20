@@ -111,3 +111,118 @@ Today page, with the eight areas in the sidebar.
 | Google shows "Access blocked" | The account isn't in **Test users** (step 3.4) |
 | `password authentication failed` on `db:migrate` | Wrong password in `DATABASE_URL`, or the brackets were left in |
 | `db:migrate` hangs or times out | The project is paused (Restore project), or the network blocks port 6543 — try a phone hotspot |
+
+---
+
+## Phase 4 — Google Calendar
+
+Everything is in [`docs/GOOGLE_SETUP.md`](GOOGLE_SETUP.md).
+
+---
+
+## Phase 5 — reminders and notifications
+
+Two parts: **now**, switch on notifications and try them on your laptop. **After deploying**
+(Phase 8), set up the scheduler that sends the daily reminder on its own.
+
+### 1. Notification keys (now)
+
+Notifications need a pair of keys that identify your copy of Orbit to Chrome's push service.
+In a terminal in `C:\dev\orbit`:
+
+```powershell
+npx web-push generate-vapid-keys
+```
+
+It prints a **Public Key** and a **Private Key**. Add them to `.env.local` with your email:
+
+```
+NEXT_PUBLIC_VAPID_PUBLIC_KEY=<Public Key>
+VAPID_PRIVATE_KEY=<Private Key>
+VAPID_SUBJECT=mailto:<your email>
+```
+
+Generate them once and keep them: new keys mean every device has to switch notifications on
+again.
+
+### 2. The scheduler secret (now)
+
+The scheduler proves itself to Orbit with a shared secret. Generate one:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+```
+CRON_SECRET=<what it printed>
+```
+
+Restart `npm run dev`.
+
+### 3. Try it on the laptop
+
+1. Settings → **Notifications** → **Turn on notifications here** → allow when Chrome asks.
+2. **Send test notification**. It should pop up within a few seconds.
+3. Settings → **Reminders**: pick the time, combined or one per item, and (under "How often")
+   the rule. The list under the rule shows what it means for 3/8/20/45/90-day deadlines.
+4. To send today's reminder right now instead of waiting for the scheduler, set the reminder
+   time to a minute ago, save, and run (PowerShell, from `C:\dev\orbit`, with your secret):
+
+   ```powershell
+   curl.exe -X POST http://localhost:3000/api/cron/tick -H "Authorization: Bearer <CRON_SECRET>"
+   ```
+
+   It prints what it did. Running it again the same day sends nothing: one reminder a day, ever.
+
+Phones need the deployed https address (Phase 8): Chrome only allows notifications on https
+sites, and `localhost` counts only on the laptop itself.
+
+**Android tip:** if reminders arrive late, open phone **Settings → Apps → Chrome → Battery**
+and choose **Unrestricted**. Installing Orbit (Settings → Install) also helps.
+
+### 4. The scheduler (after deploying, Phase 8)
+
+Orbit has no clock of its own; something has to call `/api/cron/tick`. Two callers, so one
+failing doesn't cost a day's reminder (the tick never sends twice):
+
+- **Primary — Supabase, every 15 minutes.** In the Supabase dashboard:
+  1. **Integrations → Cron**: enable it. **Database → Extensions**: search `pg_net`, enable it.
+  2. **SQL Editor → New query**, paste this with your values, **Run**:
+
+     ```sql
+     -- Store the secret encrypted instead of in the job text.
+     select vault.create_secret('<CRON_SECRET>', 'orbit_cron_secret');
+
+     select cron.schedule(
+       'orbit-tick',
+       '*/15 * * * *',
+       $$
+       select net.http_post(
+         url := 'https://<your-app>.vercel.app/api/cron/tick',
+         headers := jsonb_build_object(
+           'Content-Type', 'application/json',
+           'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name = 'orbit_cron_secret')
+         ),
+         timeout_milliseconds := 30000
+       ) as request_id;
+       $$
+     );
+     ```
+
+  3. Check it: `select * from cron.job_run_details order by start_time desc limit 5;` shows
+     the runs; `select * from net._http_response order by created desc limit 5;` shows
+     Orbit's answers (status 200). To stop it: `select cron.unschedule('orbit-tick');`
+- **Backup — Vercel, twice a day.** Already in `vercel.json` (10:00 and 21:00 India time).
+  Vercel sends the `CRON_SECRET` from the project's environment variables automatically. If
+  Supabase's job ever stops, the reminder still arrives, just later.
+
+### If something goes wrong
+
+| Symptom | Likely cause |
+|---|---|
+| Settings → Notifications says "Not set up yet" | The three `VAPID` values are missing from `.env.local`, or the app wasn't restarted |
+| "Blocked in this browser's site settings" | Click the icon left of the address bar → Site settings → Notifications → Allow, then reload |
+| Test says "No device accepted it" | Remove the device in Settings and turn notifications on again (keys changed, or the browser reset) |
+| The tick answers `401` | The `Authorization` header doesn't match `CRON_SECRET` exactly (`Bearer ` + secret) |
+| The tick answers `503` | `CRON_SECRET` isn't set |
+| `"reminders": {"status": "not_yet"}` | The reminder time hasn't passed yet today (India time) |

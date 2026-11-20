@@ -1,7 +1,7 @@
 # Orbit — progress
 
-**Current state:** Phases 1–4 are complete and committed (4a push, 4b pull + other events). 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
-**Next phase:** 5 — Reminders. First show the user the schedule for 3/8/20/45/90-day deadlines and get approval before wiring anything (brief requirement). The tick must also call `materialiseAllSeries`, `pullCalendarChanges`, `syncDirty`, and send a push when a Google connection flips to `needs_reconnect`. Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
+**Current state:** Phases 1–4 and 5a are complete and committed. 5a = reminders: the approved schedule rule, the daily run (exactly once), the `/api/cron/tick` scheduler endpoint, web push to phone/laptop with Mark done / Snooze buttons, Settings → Reminders + Notifications, per-item reminder choice with upcoming dates. Phases 4a/4b: 4b: edits made in Google Calendar come back (opt-in), and the user's other Google calendars show greyed out in the Calendar view. 4a = Google Calendar push sync: `docs/GOOGLE_SETUP.md`, connect flow (separate Personal-mode Google project), encrypted refresh token, "Orbit" calendar, every item write creates/updates/deletes its event, pop-up toggle, calendar picker, reconnect banner, Sync now. Built and tested against a fake Calendar API; the user's real Google project isn't set up yet. Real Supabase + Google sign-in are still not set up by the user (`docs/SETUP.md`); everything was verified against a local in-memory Postgres with a hand-made test session.
+**Next phase:** 5b — optional Telegram bot (link with a code shown in Settings, webhook with a secret, daily reminder + test message, Mark done / Snooze buttons). The optional reminder email waits for Phase 7 (it sends through the Gmail connection). Then Phase 6 (MCP). Standing go-ahead from the user (2026-11-19): continue without asking, except before publishing anything others can reach, or when the user must act. **Waiting on the user:** `docs/SETUP.md` (Supabase, sign-in) and `docs/GOOGLE_SETUP.md` (Calendar) to test the Google parts for real.
 
 Last updated: 2026-11-20
 
@@ -14,10 +14,23 @@ Last updated: 2026-11-20
 - [x] **3. Design polish** — Calendar view, motion, empty states, skeletons, mobile nav + swipe gestures, PWA manifest/icons/offline shell. Also: area management in Settings (missed in Phase 2).
 - [x] **4a. Google Calendar push** — `docs/GOOGLE_SETUP.md`; connect flow, "Orbit" calendar, create/update/delete sync, popup toggle, calendar picker, reconnect banner.
 - [x] **4b. Google Calendar pull** — optional pull-sync (incremental sync tokens, last write wins) + Google events greyed out in the Calendar view.
-- [ ] **5. Reminders** — show the schedule for 3/8/20/45/90 days and get approval; schedule function + tests; tick endpoint; pg_cron + Vercel backup cron; web push; Telegram; Settings UI; test buttons.
+- [x] **5a. Reminders** — schedule approved (2026-11-20, as is); schedule function + tests; daily run; tick endpoint; pg_cron instructions + Vercel backup crons; web push; Settings UI; test button; per-item overrides.
+- [ ] **5b. Telegram** — optional backup channel. (Reminder email → Phase 7.)
 - [ ] **6. Claude / MCP** — `/api/mcp`, tools, OAuth via Better Auth + bearer fallback, README connector instructions, end-to-end test.
 - [ ] **7. Gmail extraction** — read-only connect, cursor scan, heuristic + optional LLM extractor, Review inbox, duplicates, digest email.
 - [ ] **8. Ship it** — security review, error handling, rate limits, Vercel deploy, full README setup guide.
+
+## Phase 5a — what exists now
+
+- Rule (`src/lib/reminders/schedule.ts`): exactly the approved worked examples (3/8/20/45/60/90 days, tests). Overdue tasks daily; events never overdue; snooze skips days before the date; per-item `custom` / `daily_from` / `off`. **Repeating items default to the day before + the day itself** (the deadline rule would remind about occurrences weeks ahead every week) — told to the user.
+- Daily run (`src/server/services/reminders.ts`): after the reminder time (IST), once per day: `reminder_runs` lock, per (item, day, channel) claim in `reminder_log`, combined message ("Orbit: 3 reminders (1 overdue)" + "A — overdue 2 days · B — due tomorrow 12:00 · …", opens Today) or one per item (Mark done / Snooze buttons). Nothing delivered → claims released, run `failed`, next tick retries. Crashed runs taken over after 10 min. Missed days are not replayed.
+- Tick (`/api/cron/tick`, GET/POST, `Authorization: Bearer CRON_SECRET`, constant-time compare): series top-up, calendar pull, calendar push retries, reminders, purge. `vercel.json` has two backup crons (10:00 and 21:00 IST). pg_cron SQL (Vault secret + `net.http_post` every 15 min) is in `docs/SETUP.md` for after deploying.
+- Push: `web-push` 3.6.7 (4.0 is ESM-only and two weeks old), `push_subscriptions` table, 404/410 removes a device. Service worker shows the notification (badge icon `public/icons/badge-96.png`) and posts the buttons to `/api/push/action` (session cookie). Google connection breaking (ok → needs_reconnect) sends one push.
+- Settings → Reminders (time, combined, push on/off, rule constants with a live 3/8/20/45/90 preview) and → Notifications (turn on here, device list with remove, test notification, Android battery tip). Item panel → Reminders (mode + next dates).
+- Migration `0003_reminders.sql` (`reminder_runs`, `reminder_log`, `push_subscriptions`). Env (optional): `CRON_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
+- Tests: 168 unit/service + 15 Playwright.
+
+Verified: lint, typecheck, unit tests, Playwright (tick auth + idempotency, Settings save/preview, item panel overrides), production build; the real `web-push` sender against a local HTTPS stand-in (VAPID header, aes128gcm body, 201/410 handling); the service worker's push handler via Chrome's DevTools protocol (correct title/body/buttons/badge). Screenshots of Settings and the item panel. **Not verified:** delivery to a real phone/laptop through Google's push service (needs the user's keys; phones need the deployed https URL), the notification buttons end to end, pg_cron on Supabase.
 
 ## Phase 4b — what exists now
 
@@ -92,6 +105,15 @@ Verified: lint, typecheck, tests, production build; sign-in page and shell check
 **Not verified:** the Google sign-in round trip, the allowlist rejection path, migrations and seed against Supabase.
 
 Deliberately left for later: passkeys and the signed-in-devices list (Settings work), the mobile add button and command palette (Phase 2, they need quick add), Playwright (first smoke test comes with Phase 2 views), PWA manifest (Phase 3).
+
+## Decisions made in Phase 5a (details in `CLAUDE.md`)
+
+- Schedule approved as is (weekly checkpoints for long deadlines kept).
+- Repeating items default to "day before + day of" reminders (exception to the rule, see `docs/REMINDERS.md`).
+- At most once over at least once: a reminder that reached any device is never re-sent; one that reached none is retried by the next tick.
+- Notification buttons use the session cookie instead of signed tokens (simpler; a signed-out device just opens the app).
+- Phase 5 split: 5a (push) / 5b (Telegram); the reminder email moves to Phase 7 with the Gmail connection.
+- `web-push` 3.6.7, not 4.0.
 
 ## Decisions made in Phase 4b (details in `CLAUDE.md`)
 
@@ -182,8 +204,13 @@ Phase 4 (Google Calendar) — click-by-click in `docs/GOOGLE_SETUP.md`:
 - [ ] Add `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY` to `.env.local`; restart.
 - [ ] Settings → Connect Google Calendar; run the checks in step 6.
 
+Phase 5 (reminders) — click-by-click in `docs/SETUP.md` → Phase 5:
+- [ ] Generate VAPID keys and `CRON_SECRET` into `.env.local`; restart.
+- [ ] Settings → Notifications → Turn on notifications here → Send test notification.
+- [ ] After deploying (Phase 8): Supabase pg_cron job; `CRON_SECRET` in Vercel.
+
 Later: Vercel project (Phase 8, or earlier for testing push on the phone), VAPID keys (Phase 5, generated by a command), Telegram bot via @BotFather (Phase 5, optional), Anthropic API key (Phase 7, optional).
 
 ## Env vars
 
-In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`, and (optional, Phase 4) `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY` (documented in `.env.example`).
+In use: `DATABASE_URL` (+ optional `DATABASE_POOL_MAX`), `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`, and (optional, Phase 4) `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET`, `ENCRYPTION_KEY`, (optional, Phase 5) `CRON_SECRET`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (documented in `.env.example`).

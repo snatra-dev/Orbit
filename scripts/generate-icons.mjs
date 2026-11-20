@@ -47,3 +47,12 @@ for (const icon of icons) {
   await sharp(svg(icon)).png().toFile(path.join(out, icon.file));
   console.log(`public/icons/${icon.file}`);
 }
+
+// Android status-bar badge: white silhouette on transparent (Android uses only the alpha).
+const badge = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 32 32" fill="none">
+  <ellipse cx="16" cy="16" rx="13" ry="6" transform="rotate(-28 16 16)" stroke="#fff" stroke-width="2.4"/>
+  <circle cx="16" cy="16" r="5.5" fill="#fff"/>
+  <circle cx="26.6" cy="9.4" r="2.6" fill="#fff"/>
+</svg>`);
+await sharp(badge).png().toFile(path.join(out, "badge-96.png"));
+console.log("public/icons/badge-96.png");

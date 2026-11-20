@@ -29,6 +29,13 @@ export const envSchema = z.object({
   ENCRYPTION_KEY: optional(
     z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 random bytes, base64-encoded"),
   ),
+  /** Phase 5: shared secret the schedulers send as `Authorization: Bearer …` to /api/cron/tick. */
+  CRON_SECRET: optional(z.string().min(32, "must be at least 32 characters")),
+  /** Phase 5: web push keys (`npx web-push generate-vapid-keys`). Optional: push is off without them. */
+  NEXT_PUBLIC_VAPID_PUBLIC_KEY: optional(z.string()),
+  VAPID_PRIVATE_KEY: optional(z.string()),
+  /** Contact for push services: `mailto:you@example.com` or an https URL. */
+  VAPID_SUBJECT: optional(z.string().regex(/^(mailto:|https:\/\/)/, "must start with mailto: or https://")),
   ALLOWED_EMAILS: z
     .string()
     .transform((raw) => parseAllowedEmails(raw))

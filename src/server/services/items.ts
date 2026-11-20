@@ -18,7 +18,7 @@ import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
 import { syncItems } from "./calendar-sync";
 import type { ServiceContext } from "./context";
-import { materialiseSeries, windowDates } from "./series";
+import { materialiseSeries, SERIES_REMINDERS, windowDates } from "./series";
 
 const { items, areas, tags, itemTags, subtasks } = schema;
 
@@ -290,6 +290,9 @@ export async function createItem(input: CreateItemInput, ctx: ServiceContext): P
         horizonPin: data.horizonPin,
         links: data.links,
         rrule: data.rrule,
+        // Repeating items: the day before and the day itself (the deadline rule would remind
+        // about occurrences weeks ahead, every week). Changeable per item.
+        ...(data.rrule ? SERIES_REMINDERS : {}),
         source: ctx.source,
         reminderAnchorOn: localDateOf(ctx.now),
         completedAt: data.status === "done" ? ctx.now : null,

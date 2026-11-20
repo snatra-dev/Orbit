@@ -4,6 +4,7 @@ import { CalendarCheck, CircleAlert, Link2Off, RefreshCw } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Switch } from "./switch";
 import { cn } from "@/lib/utils";
 import {
   chooseCalendarAction,
@@ -54,40 +55,6 @@ const RESULT_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   },
   error: { ok: false, text: "Connecting to Google failed. Check the server log, then try again." },
 };
-
-function Switch({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50",
-        checked ? "border-primary bg-primary" : "bg-muted",
-      )}
-    >
-      <span
-        className={cn(
-          "inline-block size-4 rounded-full bg-background shadow transition-transform",
-          checked ? "translate-x-5" : "translate-x-1",
-        )}
-      />
-    </button>
-  );
-}
 
 function SettingRow(props: { title: string; text: string; checked: boolean; disabled: boolean; onChange: (v: boolean) => void }) {
   return (

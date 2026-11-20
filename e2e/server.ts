@@ -10,6 +10,7 @@ import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { drizzle } from "drizzle-orm/pglite";
+import webpush from "web-push";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as authSchema from "../src/server/db/auth-schema";
 import * as schema from "../src/server/db/schema";
@@ -43,9 +44,18 @@ async function main() {
   // E2E_PROD=1 serves an existing production build (`npm run build` first), e.g. to check
   // the service worker, which only registers in production.
   const mode = process.env.E2E_PROD === "1" ? "start" : "dev";
+  const vapid = webpush.generateVAPIDKeys();
   const next = spawn("npx", ["next", mode, "-p", String(E2E_PORT)], {
     cwd: root,
-    env: { ...process.env, ...E2E_ENV, NEXT_TELEMETRY_DISABLED: "1" },
+    env: {
+      ...process.env,
+      ...E2E_ENV,
+      // Fresh push keys each run (never committed): Settings shows the notification controls.
+      NEXT_PUBLIC_VAPID_PUBLIC_KEY: vapid.publicKey,
+      VAPID_PRIVATE_KEY: vapid.privateKey,
+      VAPID_SUBJECT: "mailto:e2e@example.com",
+      NEXT_TELEMETRY_DISABLED: "1",
+    },
     stdio: "inherit",
     shell: process.platform === "win32",
   });

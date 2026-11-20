@@ -115,7 +115,7 @@ One row per purpose so Calendar and Gmail can use different Google accounts. `pu
 
 Item bookkeeping (columns from Phase 2a): `gcal_synced_at` = the item's `updated_at` that was last pushed, so `updated_at > gcal_synced_at` means "changed since the last push". The sync writes these columns without bumping `updated_at`.
 
-## Phase 5: reminders
+## Phase 5: reminders (migration `0003_reminders.sql`)
 
 ### `reminder_runs`
 `local_date date unique`, `status` (`running` / `done` / `failed`), `started_at`, `finished_at`, `summary jsonb`. The unique row is the lock that stops two schedulers sending the same day.

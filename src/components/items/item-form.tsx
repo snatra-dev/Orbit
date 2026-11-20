@@ -17,6 +17,7 @@ import { ITEM_STATUSES, STATUS_LABELS, type ItemFormInput } from "@/lib/validati
 import { saveItemAction, stopRepeatingAction } from "@/server/actions/items";
 import type { AreaSummary, ItemView } from "@/server/services/items";
 import { Checklist } from "./checklist";
+import { ItemReminders } from "./item-reminders";
 import { LinksEditor } from "./links-editor";
 import { useItemActions } from "./use-item-actions";
 
@@ -354,6 +355,10 @@ export function ItemForm({
               ) : null}
             </div>
           )}
+        </Section>
+
+        <Section title="Reminders">
+          <ItemReminders itemId={item.id} />
         </Section>
 
         <Section title="Checklist">

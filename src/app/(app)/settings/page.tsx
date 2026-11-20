@@ -4,12 +4,17 @@ import { Page } from "@/components/page";
 import { InstallAppButton } from "@/components/pwa/install-button";
 import { AreasEditor } from "@/components/settings/areas-editor";
 import { GoogleCalendarSettings } from "@/components/settings/google-calendar";
+import { NotificationDevices } from "@/components/settings/notification-devices";
+import { ReminderSettings } from "@/components/settings/reminder-settings";
+import { env } from "@/lib/env";
 import { APP_NAME } from "@/lib/config";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { requireUserOrRedirect } from "@/server/auth";
 import { listArchivedAreas, listAreas } from "@/server/services/areas";
 import { countSyncFailures } from "@/server/services/calendar-sync";
+import { listDevices } from "@/server/services/devices";
 import { getConnection, isGoogleConfigured } from "@/server/services/google";
+import { constantsOf } from "@/server/services/reminders";
 import { getSettings } from "@/server/services/settings";
 import { SignOutButton } from "./sign-out-button";
 
@@ -43,13 +48,16 @@ const pick = ({ id, name, slug, color, icon }: { id: string; name: string; slug:
 
 export default async function SettingsPage({ searchParams }: PageProps<"/settings">) {
   const user = await requireUserOrRedirect();
-  const [areas, archived, calendar, settings, failedItems] = await Promise.all([
+  const [areas, archived, calendar, settings, failedItems, devices] = await Promise.all([
     listAreas(),
     listArchivedAreas(),
     getConnection("calendar"),
     getSettings(),
     countSyncFailures(),
+    listDevices(),
   ]);
+  const e = env();
+  const pushKey = e.NEXT_PUBLIC_VAPID_PUBLIC_KEY && e.VAPID_PRIVATE_KEY && e.VAPID_SUBJECT ? e.NEXT_PUBLIC_VAPID_PUBLIC_KEY : null;
   const googleResult = (await searchParams).google;
 
   return (
@@ -64,6 +72,31 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
           description="Rename, recolour and reorder. The #tag is what you type in quick add. Archiving hides an area; its items keep it."
         >
           <AreasEditor areas={areas.map(pick)} archived={archived.map(pick)} />
+        </Section>
+
+        <Section
+          title="Reminders"
+          description="Once a day, spaced by how far away each deadline is. Change it per item in the item's panel."
+        >
+          <ReminderSettings
+            reminderTime={settings.reminderTime}
+            combined={settings.remindersCombined}
+            channelPush={settings.channelPush}
+            constants={constantsOf(settings)}
+          />
+        </Section>
+
+        <Section title="Notifications" description="Each phone or laptop you want reminders on. Turn it on from that device.">
+          <NotificationDevices
+            publicKey={pushKey}
+            devices={devices.map((d) => ({
+              id: d.id,
+              endpoint: d.endpoint,
+              label: d.label,
+              lastSuccessAt: d.lastSuccessAt?.toISOString() ?? null,
+              failureCount: d.failureCount,
+            }))}
+          />
         </Section>
 
         <Section
@@ -95,7 +128,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
           </div>
         </Section>
 
-        <Section title="Install" description="Use it like an app: its own window, home-screen icon, and (from Phase 5) notifications.">
+        <Section title="Install" description="Use it like an app: its own window and home-screen icon.">
           <InstallAppButton />
         </Section>
 

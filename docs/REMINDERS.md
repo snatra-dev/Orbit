@@ -34,7 +34,7 @@ overdue:       every day after dueOn while status is todo / in progress
 
 "Days left" below = `dueOn − reminderDate`. `round` is half-up (`Math.round`), so 10 days → step 3.
 
-## Worked examples (to be confirmed by the user in Phase 5 before wiring)
+## Worked examples (approved by the user on 2026-11-20, as is)
 
 | Duration | step | Checkpoints (days left) | Daily stretch (days left) | Reminders before due |
 |---|---|---|---|---|
@@ -45,7 +45,15 @@ overdue:       every day after dueOn while status is todo / in progress
 | 60 | 7 (clamped from 15) | 56, 49, 42, 35, 28, 21, 14 | 7 … 0 | 15 |
 | 90 | 7 (clamped from 23) | 84, 77, … , 14 (11 dates) | 7 … 0 | 19 |
 
-Open point to raise in Phase 5: for long tasks the clamp gives a weekly reminder for months (90 days → 11 weekly pings before the final week). If that feels noisy, raise `MAX_STEP` to 14 or cap the number of checkpoints.
+The user was shown the weekly-for-months effect of the clamp for long deadlines and kept it. The constants are editable in Settings → Reminders → "How often", which previews these five cases live.
+
+**Repeating items** (added in Phase 5, a deliberate exception): occurrences are created 8 weeks ahead, so the deadline rule would remind about the occurrence 4–5 weeks away every week. A new series therefore defaults to `custom` with `daysBefore: [1]` — the day before and the day itself (`SERIES_REMINDERS` in `src/server/services/series.ts`). Changeable per item.
+
+## Implementation (Phase 5)
+
+- Rule: `src/lib/reminders/schedule.ts` — `scheduleBeforeDue`, `remindsOn(input, day)`, `upcomingReminders`, `stepFor`. Wording/bundling: `src/lib/reminders/message.ts`.
+- Run: `src/server/services/reminders.ts` (`runDailyReminders`), called by the tick. Push: `src/server/integrations/push.ts` + `services/notify.ts`; service worker `public/sw.js`.
+- Per-item overrides are stored as `items.reminder_mode` + `reminder_config` (`{ daysBefore: number[] }` for custom, `{ from: number }` for daily_from).
 
 ## Behaviour notes
 

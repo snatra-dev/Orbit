@@ -12,6 +12,9 @@ export const BASE_URL = `http://localhost:${E2E_PORT}`;
 export const E2E_USER = { name: "E2E Tester", email: "e2e@example.com" };
 export const E2E_SESSION_TOKEN = "e2e-session-token-not-a-secret-000000";
 
+/** The tick endpoint's shared secret in tests. */
+export const E2E_CRON_SECRET = "e2e-cron-secret-not-used-anywhere-else-000";
+
 export const E2E_ENV = {
   DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${E2E_DB_PORT}/postgres`,
   // PGlite's socket server can't run several queries at once over separate connections.
@@ -25,6 +28,7 @@ export const E2E_ENV = {
   GOOGLE_INTEGRATION_CLIENT_ID: "e2e-integration.apps.googleusercontent.com",
   GOOGLE_INTEGRATION_CLIENT_SECRET: "e2e-dummy",
   ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  CRON_SECRET: E2E_CRON_SECRET,
 };
 
 /** Better Auth's signed session cookie value: `<token>.<base64 HMAC-SHA256>`. */

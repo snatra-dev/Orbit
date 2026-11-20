@@ -218,3 +218,51 @@ export const itemTags = pgTable(
   },
   (t) => [primaryKey({ columns: [t.itemId, t.tagId] }), index("item_tags_tag_idx").on(t.tagId)],
 ).enableRLS();
+
+// ---------------------------------------------------------------------------
+// Phase 5: reminders and push
+// ---------------------------------------------------------------------------
+
+export const reminderRunStatus = pgEnum("reminder_run_status", ["running", "done", "failed"]);
+export const reminderChannel = pgEnum("reminder_channel", ["push", "telegram", "email"]);
+
+/** One row per IST date: the lock that stops two schedulers sending the same day. */
+export const reminderRuns = pgTable("reminder_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  localDate: date("local_date").notNull().unique(),
+  status: reminderRunStatus("status").notNull().default("running"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  summary: jsonb("summary").$type<Record<string, unknown>>(),
+  ...timestamps,
+}).enableRLS();
+
+/** What was sent: unique per item, day and channel, so a reminder goes out at most once. */
+export const reminderLog = pgTable(
+  "reminder_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => items.id, { onDelete: "cascade" }),
+    localDate: date("local_date").notNull(),
+    channel: reminderChannel("channel").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    error: text("error"),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("reminder_log_once_idx").on(t.itemId, t.localDate, t.channel)],
+).enableRLS();
+
+/** One per browser/device that allowed notifications. */
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  userAgent: text("user_agent"),
+  deviceLabel: text("device_label"),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  failureCount: integer("failure_count").notNull().default(0),
+  ...timestamps,
+}).enableRLS();

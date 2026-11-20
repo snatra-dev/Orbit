@@ -18,6 +18,9 @@ import { getItem, updateItem, writeItemUpdate, type ItemRow, type ItemView } fro
  */
 export const SERIES_WINDOW_DAYS = 56;
 
+/** Default reminders for repeating items: the day before and the day itself. */
+export const SERIES_REMINDERS = { reminderMode: "custom" as const, reminderConfig: { daysBefore: [1] } };
+
 const { items, itemTags, subtasks } = schema;
 
 function seriesStart(template: ItemRow): LocalDate {
@@ -139,7 +142,14 @@ export async function makeRecurring(input: { id: string; rrule: string }, ctx: S
     const { id: _id, createdAt: _c, updatedAt: _u, ...fields } = item;
     const [template] = await tx
       .insert(items)
-      .values({ ...fields, rrule: input.rrule, status: "todo", completedAt: null, horizonPin: null })
+      .values({
+        ...fields,
+        ...(item.reminderMode === "auto" ? SERIES_REMINDERS : {}),
+        rrule: input.rrule,
+        status: "todo",
+        completedAt: null,
+        horizonPin: null,
+      })
       .returning({ id: items.id });
     const tId = template!.id;
     const tagRows = await tx.select({ tagId: itemTags.tagId }).from(itemTags).where(eq(itemTags.itemId, item.id));
