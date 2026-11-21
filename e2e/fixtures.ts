@@ -16,6 +16,17 @@ export const test = base.extend({
     ]);
     await provide(context);
   },
+  // Pages stream in (a loading screen first, then the app), and `goto` can resolve before React
+  // has hydrated, when a keypress or click still does nothing. Signed-in pages wait for it.
+  page: async ({ page }, provide) => {
+    const goto = page.goto.bind(page);
+    page.goto = async (...args: Parameters<typeof goto>) => {
+      const response = await goto(...args);
+      await page.waitForLoadState("networkidle");
+      return response;
+    };
+    await provide(page);
+  },
 });
 
 export { expect };

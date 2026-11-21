@@ -12,10 +12,12 @@ import { getConnection } from "@/server/services/google";
 /** Everything in this group is private: the layout and every page call requireUser. */
 export default async function AppLayout({ children }: LayoutProps<"/">) {
   const user = await requireUserOrRedirect();
-  const areas = await listAreas();
-  const calendar = await getConnection("calendar");
-  const gmail = await getConnection("gmail");
-  const inboxCount = await countPending();
+  const [areas, calendar, gmail, inboxCount] = await Promise.all([
+    listAreas(),
+    getConnection("calendar"),
+    getConnection("gmail"),
+    countPending(),
+  ]);
   const areaSummaries = areas.map(({ id, name, slug, color, icon }) => ({ id, name, slug, color, icon }));
 
   return (
