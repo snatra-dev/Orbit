@@ -8,6 +8,7 @@ import { fieldClass } from "@/components/items/item-form";
 import { Button } from "@/components/ui/button";
 import { localParts } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { FullEmail } from "./full-email";
 import {
   approveCandidateAction,
   mergeCandidateAction,
@@ -149,6 +150,7 @@ export function CandidateCard({ c, areas, items }: { c: CandidateCardData; areas
           Open in Gmail <ExternalLink className="size-3" aria-hidden />
         </a>
       </p>
+      <FullEmail candidateId={c.id} snippet={c.snippet} />
 
       {c.duplicateOf && mode === "view" ? (
         <p className="mt-3 rounded-xl bg-amber-500/10 px-3 py-2 text-sm">

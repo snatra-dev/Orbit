@@ -80,7 +80,11 @@ function stripQuoted(text: string): string {
     .join("\n");
 }
 
-export function parseGmailMessage(message: GmailMessage): ParsedEmail {
+/**
+ * `keepQuoted` keeps earlier messages quoted in a reply: the date extractor drops them (old
+ * dates), but "Show full email" shows the email as it was sent.
+ */
+export function parseGmailMessage(message: GmailMessage, options: { keepQuoted?: boolean } = {}): ParsedEmail {
   const p = message.payload;
   const from = header(p, "From");
   const fromEmail = (/<([^>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
@@ -100,7 +104,7 @@ export function parseGmailMessage(message: GmailMessage): ParsedEmail {
     from: from.trim(),
     fromEmail,
     date,
-    text: stripQuoted(body.replace(/\r\n/g, "\n")).slice(0, MAX_TEXT),
+    text: (options.keepQuoted ? body.replace(/\r\n/g, "\n").trim() : stripQuoted(body.replace(/\r\n/g, "\n"))).slice(0, MAX_TEXT),
   };
 }
 

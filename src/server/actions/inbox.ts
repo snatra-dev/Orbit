@@ -50,6 +50,22 @@ export async function restoreCandidateAction(id: string) {
   });
 }
 
+/** Read-only, so no revalidation (unlike `run`): opening an email shouldn't refresh the page. */
+export async function getCandidateEmailAction(id: string): Promise<ActionResult<gmail.FullEmail>> {
+  try {
+    await requireUser();
+    return { ok: true, data: await gmail.getCandidateEmail(id) };
+  } catch (error) {
+    if (error instanceof ValidationError || error instanceof NotFoundError || error instanceof UnauthorizedError) {
+      return { ok: false, error: error.message };
+    }
+    if (error instanceof GoogleAuthRevokedError) return { ok: false, error: "Gmail access has stopped working. Reconnect Gmail in Settings." };
+    if (error instanceof GoogleApiError) return { ok: false, error: `Gmail said: ${error.message}` };
+    console.error(error);
+    return { ok: false, error: "Couldn't load the email. Please try again." };
+  }
+}
+
 export async function scanGmailNowAction() {
   return run(async (ctx) => {
     const result = await gmail.scanGmail(ctx);

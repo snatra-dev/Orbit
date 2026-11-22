@@ -1,13 +1,9 @@
 # Orbit — progress
 
-**Current state:** Phases 1–7 and 8a are built, tested and committed (tasks, views, recurrence, calendar UI/PWA, Google Calendar push + pull, reminders with push/Telegram/email, Claude MCP connector with OAuth, Gmail → Review inbox with free + optional AI extractor, hardening, README). **Real accounts (2026-11-21):** the user's Supabase (Mumbai), Google sign-in, Google Calendar and Gmail (personal Gmail via the Personal-mode project) are set up and verified working on the laptop; their campus network blocks port 6543, so the local `DATABASE_URL` uses the session pooler on 5432 (Vercel must use the transaction pooler, 6543). BITS mail reaches Orbit by forwarding to the personal Gmail.
-**Next phase:** 8b — going live. **The user gave the go-ahead to publish on 2026-11-21.** They do the account steps themselves following `docs/SETUP.md` → Phase 8 (GitHub private repo, Vercel, Google production redirect URIs, phone, pg_cron, Claude), with the assistant instructing step by step. Then verify the real round trips not yet tried (push on the phone, Telegram if wanted, pg_cron, Claude connector). **Right after go-live:** build the "Show full email" feature below.
+**Current state:** All phases (1–8b) are done. **Orbit is live at https://orbit-snatra.vercel.app** (Vercel Hobby, region `bom1`; private GitHub repo `snatra-dev/Orbit`, every push to `main` deploys). Real accounts verified end to end on 2026-11-21/22: Supabase (Mumbai), Google sign-in (BITS + personal Gmail allowed), Google Calendar and Gmail (personal Gmail via the Personal-mode project `orbit-integrations`; BITS mail is forwarded there), phone PWA + push notifications, Supabase `pg_cron` tick every 15 min (answers 200). Locally the campus network blocks port 6543, so `.env.local` uses the session pooler on 5432; Vercel uses the transaction pooler on 6543.
+**Next:** nothing planned. Open items are the user's: the Claude connector (their BITS Claude account is suspended by Anthropic, so they'll connect from their personal Claude account), optional Telegram, and tidying spare client secrets in the Google project. Ideas if asked: easier setup for friends (Deploy button, auto-migrate, secret script).
 
-Last updated: 2026-11-21
-
-## Planned after go-live (user asked, 2026-11-21)
-
-- **"Show full email" in the Review inbox:** a button on each suggestion card that fetches that email from Gmail on demand (`users.messages.get`, format=full → `parseGmailMessage`) and shows it in a panel/sheet, sanitised as plain text (or HTML rendered safely in a sandboxed iframe), **without storing it** — Orbit's rule is to keep only the snippet. Needs a server action guarded by `requireUser`, the Gmail connection, and a test with the fake Gmail client.
+Last updated: 2026-11-22
 
 ## Phase checklist
 
@@ -24,7 +20,14 @@ Last updated: 2026-11-21
 - [x] **7a. Gmail → Review inbox** — read-only connect, cursor scan, heuristic extractor, Review inbox (approve / edit / merge / dismiss), duplicates, filters, Claude inbox tools.
 - [x] **7b. Optional AI extractor + emails** — LLM extractor with daily cap, digest email, optional reminder email.
 - [x] **8a. Ship it: hardening** — security review, error handling, rate limits, README, going-live guide.
-- [ ] **8b. Go live** — user sets up accounts and deploys (with their go-ahead); verify every real integration end to end.
+- [x] **8b. Go live** — user set up accounts and deployed (with their go-ahead); real integrations verified; fixed what production turned up; "Show full email" in the Review inbox.
+
+## Phase 8b — what exists now
+
+- Live on Vercel with the user's real Supabase/Google accounts; Google production redirect URIs added; phone installed as a PWA with push working; `pg_cron` + `pg_net` job `orbit-tick` (secret in Supabase Vault as `orbit_cron_secret`) calls `/api/cron/tick` every 15 min, plus the two Vercel backup crons.
+- Production fix: pages loaded once, then hung on reload. A paused Vercel instance reused Postgres connections the Supabase pooler had dropped. The DB driver is now `pg` + `drizzle-orm/node-postgres` with `attachDatabasePool` (`@vercel/functions` 3.10.6) and idle/connect/query timeouts. Also `src/app/loading.tsx` (paints at once, so the PWA leaves its splash screen) and the app layout's queries run in parallel.
+- **Show full email** (Review inbox): each suggestion has "Show full email", which fetches that message from Gmail on demand (`getCandidateEmail` in `services/gmail.ts` → `getCandidateEmailAction`), shows it as plain text with links clickable and the source sentence highlighted (`src/components/inbox/full-email.tsx`), quoted replies included (`parseGmailMessage(…, { keepQuoted: true })`). Nothing is stored; deleted email / Gmail disconnected give a clear message.
+- Tests: 230 unit/service (2 new for the full email); Playwright's `page` fixture waits for `networkidle` after `goto`.
 
 ## Phase 8a — what exists now
 

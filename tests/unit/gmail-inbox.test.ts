@@ -13,7 +13,14 @@ import {
   restoreCandidate,
 } from "@/server/services/candidates";
 import type { ServiceContext } from "@/server/services/context";
-import { addGmailFilter, listGmailFilters, removeGmailFilter, scanGmail, scanGmailIfDue } from "@/server/services/gmail";
+import {
+  addGmailFilter,
+  getCandidateEmail,
+  listGmailFilters,
+  removeGmailFilter,
+  scanGmail,
+  scanGmailIfDue,
+} from "@/server/services/gmail";
 import { createItem, getItem } from "@/server/services/items";
 import { updateSettings } from "@/server/services/settings";
 import { createTestDb } from "../helpers/db";
@@ -226,5 +233,35 @@ describe("Review inbox decisions", () => {
     expect((await listCandidates("rejected")).map((r) => r.id)).toEqual([c.id]);
     await restoreCandidate(c.id);
     expect(await countPending()).toBe(1);
+  });
+});
+
+describe("Show full email", () => {
+  const REPLY = message(
+    "r1",
+    "Re: Lab viva",
+    "The viva is on 26 Nov 2026 at 2 PM.\nBring your record.\n\nOn Mon, 16 Nov 2026, TA wrote:\n> Old schedule: 18 Nov",
+  );
+
+  it("fetches the email the suggestion came from, quoted part included, without storing it", async () => {
+    gmail.deliver(REPLY);
+    await scanGmail(ctx);
+    const [c] = await listCandidates();
+    const email = await getCandidateEmail(c!.id);
+    expect(email).toMatchObject({ subject: "Re: Lab viva", from: "Prof <prof@pilani.bits-pilani.ac.in>" });
+    expect(email.text).toContain("Bring your record.");
+    expect(email.text).toContain("> Old schedule: 18 Nov");
+    expect(email.date).toBe(new Date(now.getTime() - 3_600_000).toISOString());
+  });
+
+  it("explains when the email is gone, Gmail is disconnected or the suggestion doesn't exist", async () => {
+    gmail.deliver(REPLY);
+    await scanGmail(ctx);
+    const [c] = await listCandidates();
+    gmail.box.delete("r1");
+    await expect(getCandidateEmail(c!.id)).rejects.toThrow(/no longer in your Gmail/);
+    await testDb.db.delete(schema.googleConnections);
+    await expect(getCandidateEmail(c!.id)).rejects.toThrow(/isn't connected/);
+    await expect(getCandidateEmail("00000000-0000-0000-0000-000000000000")).rejects.toThrow(/no longer exists/);
   });
 });

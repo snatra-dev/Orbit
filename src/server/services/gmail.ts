@@ -106,6 +106,34 @@ export async function scanGmailIfDue(ctx: { now: Date }) {
 }
 
 /** After connecting: start from now (the first scan still looks back a week). */
+export type FullEmail = { subject: string; from: string; date: string; text: string };
+
+/**
+ * The email a Review-inbox suggestion came from, fetched from Gmail on demand ("Show full
+ * email"). Nothing is stored: Orbit keeps only the snippet. Returned as plain text, which the
+ * UI renders as text (never as HTML), so nothing in the email can run in the app.
+ */
+export async function getCandidateEmail(candidateId: string): Promise<FullEmail> {
+  const [row] = await db()
+    .select({ messageId: schema.candidates.gmailMessageId })
+    .from(schema.candidates)
+    .where(eq(schema.candidates.id, candidateId))
+    .limit(1);
+  if (!row) throw new NotFoundError("That suggestion no longer exists.");
+  if (!(await getConnection("gmail"))) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
+  let message;
+  try {
+    message = await gmailClient().getMessage(row.messageId);
+  } catch (error) {
+    if (error instanceof GoogleApiError && error.status === 404) {
+      throw new NotFoundError("This email is no longer in your Gmail — it may have been deleted.");
+    }
+    throw error;
+  }
+  const email = parseGmailMessage(message, { keepQuoted: true });
+  return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+}
+
 export async function resetGmailCursor() {
   await db().update(schema.googleConnections).set({ gmailHistoryId: null, lastSyncAt: null }).where(eq(schema.googleConnections.purpose, "gmail"));
 }
