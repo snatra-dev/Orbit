@@ -78,6 +78,30 @@ describe("heuristic extractor", () => {
     expect(weekday!.confidence).toBeLessThan(dated!.confidence);
   });
 
+  // Real campus emails (2026-11-23…27) that lost their time or date before the fix.
+  it("keeps the time when the date is in brackets: 'Saturday (28/11/2026), 10 AM'", () => {
+    const subject = "Engineering Design and Prototype Project Exhibition – Saturday (28/11/2026), 10 AM, Central Workshop";
+    const [c] = run(email(subject, "All are invited to the exhibition.", { date: new Date("2026-11-27T05:50:46Z") }));
+    expect(c).toMatchObject({ type: "event", allDay: false });
+    expect(at(c!.startAt)).toBe("2026-11-28 10:00");
+  });
+
+  it("reads dates and times written in bold (*…*), keeping the original wording as the snippet", () => {
+    const sent = new Date("2026-11-21T06:00:00Z");
+    const form = run(email("Cancellation Form | Equilibrium", "The tentative deadline to fill the form is *10**:30pm*, November 25, 2026.", { date: sent }));
+    expect(form[0]).toMatchObject({ type: "task", allDay: false, snippet: "The tentative deadline to fill the form is *10**:30pm*, November 25, 2026." });
+    expect(at(form[0]!.dueAt)).toBe("2026-11-25 22:30");
+
+    const meeting = run(email("BOSM Review Meeting 2026", "The Review Meeting will be held on *Monday**, 23rd November at 6 PM in the auditorium.", { date: sent }));
+    expect(meeting).toHaveLength(1);
+    expect(at(meeting[0]!.startAt)).toBe("2026-11-23 18:00");
+  });
+
+  it("joins a date with the time written right after it", () => {
+    const [c] = run(email("Design workshop", "The workshop is on 28 Nov – 10:30 am in LTC 5101."));
+    expect(at(c!.startAt)).toBe("2026-11-28 10:30");
+  });
+
   it("keeps at most three finds per email", () => {
     const text = ["Quiz 1 on 23 Nov.", "Quiz 2 on 24 Nov.", "Quiz 3 on 25 Nov.", "Quiz 4 on 26 Nov."].join("\n");
     expect(run(email("Quizzes", text))).toHaveLength(3);

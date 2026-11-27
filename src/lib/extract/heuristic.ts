@@ -76,8 +76,11 @@ function componentsDay(c: chrono.ParsedComponents): string {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
+/** The parts of a chrono result Orbit uses (a joined date + time is built by hand). */
+type Match = Pick<chrono.ParsedResult, "index" | "text" | "start" | "end">;
+
 function candidateFrom(
-  match: chrono.ParsedResult,
+  match: Match,
   rule: Rule,
   segment: { text: string; inSubject: boolean },
   email: ParsedEmail,
@@ -128,15 +131,61 @@ function candidateFrom(
   };
 }
 
+/**
+ * What the date parser reads: Gmail's plain text marks bold as `*…*` (which splits
+ * "*10**:30pm*" apart), and brackets split "Saturday (28/11/2026), 10 AM" into three
+ * unrelated pieces. The snippet keeps the original wording.
+ */
+export function forDateParsing(text: string): string {
+  return text.replace(/\*+/g, "").replace(/[()[\]]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Text allowed between a date and the time that belongs to it: "28 Nov, 10 AM", "Fri – at 5pm". */
+const DATE_TIME_GAP = /^[\s,–—-]*(?:at|from|@)?[\s,]*$/i;
+
+/**
+ * Joins a date-only match with a time-only match right next to it ("28/11/2026, 10 AM"
+ * when chrono reads them separately), so the event keeps its time.
+ */
+function joinDateAndTime(text: string, matches: chrono.ParsedResult[], instant: Date): Match[] {
+  const hasDay = (m: Match) => m.start.isCertain("day") || m.start.isCertain("weekday");
+  const timeOnly = (m: Match) => m.start.isCertain("hour") && !hasDay(m);
+  const out: Match[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const a = matches[i]!;
+    const b = matches[i + 1];
+    // "28 Nov – 10:30 am" comes back as a range from a day to a time: it's that day at that time.
+    if (hasDay(a) && !a.start.isCertain("hour") && a.end?.isCertain("hour") && !a.end.isCertain("day") && !a.end.isCertain("weekday")) {
+      const [fixed] = chrono.en.GB.parse(a.text.replace(/\s*[–—-]\s*/, " "), { instant, timezone: IST_OFFSET_MINUTES });
+      if (fixed?.start.isCertain("hour")) {
+        out.push({ index: a.index, text: a.text, start: fixed.start, end: fixed.end });
+        continue;
+      }
+    }
+    if (b && hasDay(a) && !a.start.isCertain("hour") && timeOnly(b) && DATE_TIME_GAP.test(text.slice(a.index + a.text.length, b.index))) {
+      // Read "<date> <time>" as one phrase — chrono understands that form.
+      const [joined] = chrono.en.GB.parse(`${a.text} ${b.text}`, { instant, timezone: IST_OFFSET_MINUTES });
+      if (joined?.start.isCertain("hour")) {
+        out.push({ index: a.index, text: text.slice(a.index, b.index + b.text.length), start: joined.start, end: joined.end });
+        i++; // the time is used up
+        continue;
+      }
+    }
+    out.push(a);
+  }
+  return out;
+}
+
 export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlugs: readonly string[] }): ExtractedCandidate[] {
   const found: (ExtractedCandidate & { label: string })[] = [];
   for (const segment of segments(email)) {
-    const rule = RULES.find((r) => r.re.test(segment.text));
-    const matches = chrono.en.GB.parse(segment.text, { instant: email.date, timezone: IST_OFFSET_MINUTES });
+    const text = forDateParsing(segment.text);
+    const rule = RULES.find((r) => r.re.test(text));
+    const matches = joinDateAndTime(text, chrono.en.GB.parse(text, { instant: email.date, timezone: IST_OFFSET_MINUTES }), email.date);
     for (const match of matches) {
       let r = rule;
       // "…by 5 Dec" with no stronger keyword still reads as a deadline.
-      if (!r && WEAK_DEADLINE.test(segment.text.slice(0, match.index))) {
+      if (!r && WEAK_DEADLINE.test(text.slice(0, match.index))) {
         r = { re: WEAK_DEADLINE, label: "Deadline", type: "task", strong: false };
       }
       if (!r) continue;
