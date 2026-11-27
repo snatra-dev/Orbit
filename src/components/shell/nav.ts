@@ -20,5 +20,5 @@ export const MAIN_NAV: NavItem[] = [
 
 export const SETTINGS_NAV: NavItem = { href: "/settings", label: "Settings", icon: Settings };
 
-/** Phone bottom bar: the four views used most, plus Settings. Inbox joins in Phase 7. */
-export const MOBILE_NAV: NavItem[] = [...MAIN_NAV.slice(0, 4), SETTINGS_NAV];
+/** Phone bottom bar: every view, plus Settings (six narrow columns fit a 360 px phone). */
+export const MOBILE_NAV: NavItem[] = [...MAIN_NAV, SETTINGS_NAV];

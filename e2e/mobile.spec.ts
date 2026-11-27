@@ -14,6 +14,21 @@ test("phone: floating add button opens quick add", async ({ page }) => {
   await expect(page.getByRole("button", { name: title, exact: true })).toBeVisible();
 });
 
+test("phone: the bottom bar reaches the Review inbox and shows how many are waiting", async ({ page }) => {
+  await page.goto("/today");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  const inbox = nav.getByRole("link", { name: /Inbox/ });
+  // The e2e server seeds Gmail suggestions for each project.
+  await expect(inbox.getByLabel(/\d+ waiting/)).toBeVisible();
+  await inbox.click();
+  await expect(page).toHaveURL(/\/inbox$/);
+  await expect(page.getByRole("button", { name: "Show full email" }).first()).toBeVisible();
+  // All six destinations fit on a small phone without spilling off screen.
+  const boxes = await nav.getByRole("link").evaluateAll((links) => links.map((l) => l.getBoundingClientRect().right));
+  expect(boxes).toHaveLength(6);
+  expect(Math.max(...boxes)).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
 /** Swipes a row horizontally with real touch input (Chrome DevTools protocol), like a finger. */
 async function swipe(page: import("@playwright/test").Page, title: string, dx: number) {
   const row = page.getByRole("main").getByRole("listitem").filter({ hasText: title });

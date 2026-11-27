@@ -32,7 +32,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
             {children}
           </main>
           <MobileAdd areas={areaSummaries} />
-          <BottomNav />
+          <BottomNav inboxCount={inboxCount} />
         </div>
       </CommandPaletteProvider>
     </ItemSheetProvider>
