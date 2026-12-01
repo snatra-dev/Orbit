@@ -24,12 +24,22 @@ const { gmailFilters } = schema;
 const FIRST_SCAN_QUERY = `${GMAIL_SCAN_QUERY} newer_than:7d`;
 const RECOVERY_QUERY = `${GMAIL_SCAN_QUERY} newer_than:3d`;
 /**
- * Per scan; the rest is picked up next time (the cursor only moves past what was read).
- * Campus mail runs at 25–35 emails a day, so a first scan of a week needs room.
+ * Emails read per scan. Google allows this project roughly 115 message reads a minute
+ * (measured 2026-12-02: the 119th failed with "Total Query Cost"), so stay well under it.
+ * Hourly scans see far fewer; after a long gap the newest are read and older ones skipped.
  */
-export const MAX_MESSAGES_PER_SCAN = 150;
+export const MAX_MESSAGES_PER_SCAN = 90;
 
-export type ScanResult = { messages: number; read: number; found: number; truncated: boolean };
+/**
+ * `truncated`: more mail arrived than one scan reads, so the oldest was skipped.
+ * `stoppedEarly`: Google asked to slow down mid-scan; what was read is kept, the cursor
+ * stays put and the next scan tries again.
+ */
+export type ScanResult = { messages: number; read: number; found: number; truncated: boolean; stoppedEarly: boolean };
+
+function isRateLimited(error: unknown): boolean {
+  return error instanceof GoogleApiError && (error.status === 429 || (error.status === 403 && /quota|rate limit/i.test(error.message)));
+}
 
 /** The AI extractor when it's on and within today's cap; otherwise the free heuristic one. */
 async function extract(email: ReturnType<typeof parseGmailMessage>, opts: { now: Date; areaSlugs: readonly string[] }) {
@@ -52,7 +62,9 @@ async function newMessageIds(cursor: string | null): Promise<{ refs: GmailMessag
         pageToken = page.nextPageToken;
       } while (pageToken && refs.length < 2000);
       const unique = [...new Map(refs.map((r) => [r.id, r])).values()];
-      return { refs: unique.slice(0, MAX_MESSAGES_PER_SCAN), nextCursor: historyId, truncated: unique.length > MAX_MESSAGES_PER_SCAN };
+      // History lists oldest first. A backlog bigger than one scan keeps the newest, and the
+      // cursor still moves on — re-reading the same oldest batch forever would never catch up.
+      return { refs: unique.slice(-MAX_MESSAGES_PER_SCAN), nextCursor: historyId, truncated: unique.length > MAX_MESSAGES_PER_SCAN };
     } catch (error) {
       // Cursor too old (Gmail keeps history for about a week): fall back to a recent search.
       if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
@@ -74,7 +86,7 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
   const areaSlugs = (await listAreas()).map((a) => a.slug);
 
   const { refs, nextCursor, truncated } = await newMessageIds(conn.gmailHistoryId);
-  const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated };
+  const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated, stoppedEarly: false };
   for (const ref of refs) {
     try {
       const raw = await gmail.getMessage(ref.id);
@@ -87,13 +99,21 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
     } catch (error) {
       // A deleted message (404) or one odd email shouldn't stop the scan.
       if (error instanceof GoogleApiError && error.status === 404) continue;
+      if (isRateLimited(error)) {
+        result.stoppedEarly = true;
+        break;
+      }
       throw error;
     }
   }
-  await updateConnection("gmail", { lastSyncAt: ctx.now, lastError: null });
   if (result.found) await sendDigest().catch((e: unknown) => console.error("Digest failed:", e));
-  // Only move the cursor when everything since it was read; otherwise the next scan resumes.
-  if (!truncated) await db().update(schema.googleConnections).set({ gmailHistoryId: nextCursor }).where(eq(schema.googleConnections.purpose, "gmail"));
+  if (result.stoppedEarly) {
+    // Keep the finds; leave the cursor and the last-scan time so the next tick tries again.
+    await updateConnection("gmail", { lastError: "Gmail asked Orbit to slow down; the rest is read on the next scan." });
+    return result;
+  }
+  await updateConnection("gmail", { lastSyncAt: ctx.now, lastError: null });
+  await db().update(schema.googleConnections).set({ gmailHistoryId: nextCursor }).where(eq(schema.googleConnections.purpose, "gmail"));
   return result;
 }
 

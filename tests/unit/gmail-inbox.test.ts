@@ -16,6 +16,7 @@ import type { ServiceContext } from "@/server/services/context";
 import {
   addGmailFilter,
   getCandidateEmail,
+  MAX_MESSAGES_PER_SCAN,
   listGmailFilters,
   removeGmailFilter,
   scanGmail,
@@ -81,7 +82,13 @@ class FakeGmail implements GmailClient {
     this.calls.push(`search:${query}`);
     return [...this.box.values()].map((m) => ({ id: m.id, threadId: m.threadId }));
   }
+  /** Simulates Google's per-minute limit: reads after this many fail with a quota error. */
+  quotaAfter = Infinity;
+  reads = 0;
   async getMessage(id: string) {
+    if (++this.reads > this.quotaAfter) {
+      throw new GoogleApiError(403, "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'");
+    }
     const m = this.box.get(id);
     if (!m) throw new GoogleApiError(404, "gone");
     return m;
@@ -148,6 +155,28 @@ describe("Gmail scan", () => {
     gmail.deliver(message("f1", "Group digest", "Quiz night on 25 Nov 2026 at 8 PM.", "Group <digest@groups.example.com>", ["CATEGORY_FORUMS"]));
     expect(await scanGmail(ctx)).toMatchObject({ messages: 2, read: 1, found: 1 });
     expect((await listCandidates()).map((c) => c.title)).toEqual(["EEE U111: Revised Comprehensive exam"]);
+  });
+
+  it("keeps what it read when Google asks it to slow down, and finishes on the next scan", async () => {
+    await scanGmail(ctx); // sets the cursor
+    gmail.deliver(QUIZ);
+    gmail.deliver(HACK);
+    gmail.quotaAfter = gmail.reads + 1; // the second read hits the limit
+    expect(await scanGmail(ctx)).toMatchObject({ read: 1, found: 1, stoppedEarly: true });
+    expect(await countPending()).toBe(1);
+
+    gmail.quotaAfter = Infinity;
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 2, found: 1, stoppedEarly: false });
+    expect(await countPending()).toBe(2); // the quiz isn't added twice
+  });
+
+  it("after a long gap, reads the newest mail and moves on instead of re-reading the oldest forever", async () => {
+    await scanGmail(ctx);
+    for (let i = 0; i < MAX_MESSAGES_PER_SCAN + 5; i++) gmail.deliver(message(`b${i}`, `Note ${i}`, "No dates here."));
+    const first = await scanGmail(ctx);
+    expect(first).toMatchObject({ messages: MAX_MESSAGES_PER_SCAN, truncated: true });
+    // The cursor moved past the backlog: the next scan sees nothing new.
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 0 });
   });
 
   it("recovers when Gmail's history cursor has expired", async () => {
