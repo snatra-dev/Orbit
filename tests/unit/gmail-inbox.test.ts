@@ -140,6 +140,16 @@ describe("Gmail scan", () => {
     expect(local(quiz.startAt)).toBe("2026-11-27 17:30");
   });
 
+  it("reads campus mail that Gmail filed under Forums, but still skips other senders' Forums mail", async () => {
+    // Course announcements via Nalanda land in Gmail's Forums tab (seen on the real inbox).
+    gmail.deliver(
+      message("n1", "EEE U111: Revised Comprehensive exam", "The comprehensive exam will be held on 9 Dec 2026 at 9:30 AM.", "Prof via Nalanda <nalanda@pilani.bits-pilani.ac.in>", ["CATEGORY_FORUMS"]),
+    );
+    gmail.deliver(message("f1", "Group digest", "Quiz night on 25 Nov 2026 at 8 PM.", "Group <digest@groups.example.com>", ["CATEGORY_FORUMS"]));
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 2, read: 1, found: 1 });
+    expect((await listCandidates()).map((c) => c.title)).toEqual(["EEE U111: Revised Comprehensive exam"]);
+  });
+
   it("recovers when Gmail's history cursor has expired", async () => {
     await scanGmail(ctx);
     gmail.deliver(QUIZ);

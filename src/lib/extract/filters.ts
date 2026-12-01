@@ -1,9 +1,10 @@
+import { CAMPUS_DOMAINS } from "@/lib/config";
 import type { ParsedEmail } from "@/lib/gmail/message";
 
 /**
  * Settings → Gmail filters. Block always wins. If any allow filter exists, only mail matching
  * one is read; with no allow filters, everything not blocked is read (Gmail's Promotions,
- * Social and Forums tabs are already skipped by the search query).
+ * Social and Forums tabs are skipped before this, except for campus senders).
  */
 export type GmailFilter = { kind: "allow" | "block"; matchType: "sender" | "domain" | "keyword"; value: string };
 
@@ -25,5 +26,25 @@ export function shouldRead(email: ParsedEmail, filters: readonly GmailFilter[]):
   return allows.length === 0 || allows.some((f) => matches(f, email));
 }
 
-/** Gmail search used for scans: skip noise Gmail already classifies, and your own mail. */
-export const GMAIL_SCAN_QUERY = "-category:promotions -category:social -category:forums -in:spam -in:trash -from:me";
+const NOISY_TABS = ["promotions", "social", "forums"] as const;
+/** Gmail's labels for those tabs (history results carry labels, not the search query). */
+export const NOISY_TAB_LABELS = new Set(NOISY_TABS.map((t) => `CATEGORY_${t.toUpperCase()}`));
+/** Never read, whoever sent it. */
+export const NEVER_READ_LABELS = new Set(["SENT", "DRAFT", "SPAM", "TRASH", "CHAT"]);
+
+export function isCampusSender(fromEmail: string): boolean {
+  const domain = fromEmail.split("@")[1]?.toLowerCase() ?? "";
+  return CAMPUS_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
+}
+
+/** Whether a message's Gmail labels let it be read (filters are applied separately). */
+export function labelsAllowReading(labelIds: readonly string[], fromEmail: string): boolean {
+  if (labelIds.some((l) => NEVER_READ_LABELS.has(l))) return false;
+  return !labelIds.some((l) => NOISY_TAB_LABELS.has(l)) || isCampusSender(fromEmail);
+}
+
+/**
+ * Gmail search used for scans: campus mail from any tab, everything else outside
+ * Promotions/Social/Forums; never spam, trash or your own mail.
+ */
+export const GMAIL_SCAN_QUERY = `{${CAMPUS_DOMAINS.map((d) => `from:${d}`).join(" ")} (${NOISY_TABS.map((t) => `-category:${t}`).join(" ")})} -in:spam -in:trash -from:me`;

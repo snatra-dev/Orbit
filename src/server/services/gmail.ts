@@ -1,7 +1,7 @@
 import "server-only";
 import { asc, eq } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
-import { GMAIL_SCAN_QUERY, shouldRead, type GmailFilter } from "@/lib/extract/filters";
+import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { parseGmailMessage } from "@/lib/gmail/message";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
@@ -23,10 +23,11 @@ import { getSettings } from "./settings";
 const { gmailFilters } = schema;
 const FIRST_SCAN_QUERY = `${GMAIL_SCAN_QUERY} newer_than:7d`;
 const RECOVERY_QUERY = `${GMAIL_SCAN_QUERY} newer_than:3d`;
-/** Per scan; the rest is picked up next time (the cursor only moves past what was read). */
-export const MAX_MESSAGES_PER_SCAN = 60;
-/** Labels the search query already excludes; history results don't apply the query. */
-const SKIP_LABELS = new Set(["SENT", "DRAFT", "SPAM", "TRASH", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "CHAT"]);
+/**
+ * Per scan; the rest is picked up next time (the cursor only moves past what was read).
+ * Campus mail runs at 25–35 emails a day, so a first scan of a week needs room.
+ */
+export const MAX_MESSAGES_PER_SCAN = 150;
 
 export type ScanResult = { messages: number; read: number; found: number; truncated: boolean };
 
@@ -77,8 +78,8 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
   for (const ref of refs) {
     try {
       const raw = await gmail.getMessage(ref.id);
-      if ((raw.labelIds ?? []).some((l) => SKIP_LABELS.has(l))) continue;
       const email = parseGmailMessage(raw);
+      if (!labelsAllowReading(raw.labelIds ?? [], email.fromEmail)) continue;
       if (!shouldRead(email, filters)) continue;
       result.read++;
       const { found, by } = await extract(email, { now: ctx.now, areaSlugs });
