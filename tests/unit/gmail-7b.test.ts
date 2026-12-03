@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { GmailMessage, ParsedEmail } from "@/lib/gmail/message";
 import { localParts } from "@/lib/time";
 import { schema } from "@/server/db";
-import { GMAIL_SCOPES, restGmailClient, type GmailClient } from "@/server/integrations/google";
+import { assertAllowedGmailCall, GMAIL_SCOPES, restGmailClient, type GmailClient } from "@/server/integrations/google";
 import { listCandidates } from "@/server/services/candidates";
 import type { ServiceContext } from "@/server/services/context";
 import { scanGmail } from "@/server/services/gmail";
@@ -84,6 +84,7 @@ class FakeGmail implements GmailClient {
   async getMessage(id: string) {
     return this.box.find((m) => m.id === id)!;
   }
+  async setUnread() {}
 }
 
 const msg = (id: string, subject: string, body: string): GmailMessage => ({
@@ -161,11 +162,34 @@ describe("AI extractor in scans", () => {
 });
 
 describe("Orbit never sends email", () => {
-  it("asks Google for read-only Gmail access", () => {
-    expect(GMAIL_SCOPES).toEqual(["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"]);
+  it("asks for read + modify (for read/unread) and nothing that's only about sending", () => {
+    expect(GMAIL_SCOPES).toEqual(["openid", "email", "https://www.googleapis.com/auth/gmail.modify"]);
+    expect(GMAIL_SCOPES.some((s) => /send|compose|mail\.google\.com/.test(s))).toBe(false);
   });
 
-  it("only ever makes GET requests to Gmail, even during a scan with finds and a reminder run", async () => {
+  it("the Gmail client allows reads and the UNREAD label, and refuses everything else", () => {
+    expect(() => assertAllowedGmailCall("GET", "/messages/abc?format=full")).not.toThrow();
+    expect(() => assertAllowedGmailCall("POST", "/messages/abc/modify", { removeLabelIds: ["UNREAD"] })).not.toThrow();
+    expect(() => assertAllowedGmailCall("POST", "/messages/abc/modify", { addLabelIds: ["UNREAD"] })).not.toThrow();
+    const refused: [string, string, unknown?][] = [
+      ["POST", "/messages/send", { raw: "x" }],
+      ["POST", "/drafts", { message: {} }],
+      ["POST", "/drafts/send", {}],
+      ["GET", "/drafts"],
+      ["POST", "/messages/abc/trash"],
+      ["DELETE", "/messages/abc"],
+      ["POST", "/messages/batchDelete", { ids: ["abc"] }],
+      ["POST", "/messages/abc/modify", { addLabelIds: ["TRASH"] }],
+      ["POST", "/messages/abc/modify", { removeLabelIds: ["INBOX"] }],
+      ["POST", "/messages/abc/modify", { addLabelIds: ["UNREAD", "STARRED"] }],
+      ["POST", "/messages/abc/modify", { addLabelIds: ["UNREAD"], removeLabelIds: ["INBOX"] }],
+      ["POST", "/messages/import", {}],
+      ["PUT", "/settings/forwardingAddresses", {}],
+    ];
+    for (const [method, path, body] of refused) expect(() => assertAllowedGmailCall(method, path, body), `${method} ${path}`).toThrow(/only reads/);
+  });
+
+  it("only ever makes GET requests to Gmail during a scan with finds and a reminder run", async () => {
     const methods: string[] = [];
     const realFetch = globalThis.fetch;
     const box = [msg("a", "Viva", email.text)];

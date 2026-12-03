@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { getCandidateEmailAction } from "@/server/actions/inbox";
 import type { FullEmail } from "@/server/services/gmail";
 
-const fmtSent = (iso: string) =>
+export const fmtSent = (iso: string) =>
   new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
     weekday: "short",
@@ -32,7 +32,7 @@ function Linkified({ text }: { text: string }) {
 }
 
 /** The email body, with the sentence the date came from highlighted (when it's found as-is). */
-function Body({ text, snippet }: { text: string; snippet: string }) {
+export function Body({ text, snippet }: { text: string; snippet: string }) {
   const at = snippet ? text.indexOf(snippet) : -1;
   if (at < 0) return <Linkified text={text} />;
   return (

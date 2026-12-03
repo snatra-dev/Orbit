@@ -222,8 +222,10 @@ we'll pick another way.
 
 Settings → **Gmail** → **Connect Gmail** → choose the integration account → **Allow**.
 
-Google asks for one permission: **Read your email.** Orbit only reads; it never sends,
-changes, deletes or labels anything.
+Google asks to **read, compose, send and permanently delete** or "view and modify" your email:
+that's Google's wording for the `gmail.modify` permission, which Orbit needs only to mark an
+email read when you open it in Orbit. Orbit's code reads, and its one change is the read/unread
+mark: it has no code to send, delete, trash or label anything (`assertAllowedGmailCall`).
 
 Orbit then looks through the past week. New dates appear in the **Review inbox**, which has a
 count in the sidebar, within a minute.

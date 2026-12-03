@@ -5,7 +5,8 @@ test("Review inbox: approve, edit then approve, dismiss with undo", async ({ pag
   await page.goto("/inbox");
   await page.waitForLoadState("networkidle");
   const main = page.getByRole("main");
-  await expect(main.getByRole("heading", { name: "Review inbox" })).toBeVisible();
+  await expect(main.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+  await expect(main.getByRole("link", { name: /Suggestions/ })).toHaveAttribute("aria-current", "page");
   const card = (title: string) => main.getByRole("listitem").filter({ hasText: `${title} (${p})` });
 
   // What a card shows: kind, confidence, area, date, the exact sentence, the email, a Gmail link.
@@ -42,6 +43,36 @@ test("Review inbox: approve, edit then approve, dismiss with undo", async ({ pag
   await page.goto(`/list?q=${encodeURIComponent(`(${p})`)}`);
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `DBMS Quiz 2 (${p})` })).toBeVisible();
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `HackBITS signup (${p})` })).toBeVisible();
+});
+
+test("All mail: every email, unread first in bold, with what Orbit can't show", async ({ page }, testInfo) => {
+  const p = testInfo.project.name;
+  await page.goto("/inbox");
+  await page.waitForLoadState("networkidle");
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: /All mail/ }).click();
+  await expect(page).toHaveURL(/\/inbox\?tab=mail$/);
+  await page.waitForLoadState("networkidle");
+
+  const row = (subject: string) => main.getByRole("listitem").filter({ hasText: `${subject} (${p})` });
+  const poster = row("Cultural night");
+  await expect(poster).toContainText("Cultural Society");
+  await expect(poster.getByLabel("Unread")).toBeVisible();
+  await expect(poster.getByLabel("1 attachment")).toBeVisible();
+  await expect(poster.getByLabel("1 picture")).toBeVisible();
+  // The newsletter is read, and the date found in it is waiting in Suggestions.
+  const news = row("Weekly newsletter");
+  await expect(news.getByLabel("Unread")).toHaveCount(0);
+  await expect(news.getByLabel(/date from this email/)).toBeVisible();
+
+  // The seeded connection predates the read/unread permission: a reconnect is offered.
+  await expect(main.getByRole("link", { name: "Reconnect Gmail" })).toHaveAttribute("href", "/api/google/connect?purpose=gmail");
+
+  await main.getByRole("button", { name: "Unread only" }).click();
+  await expect(news).toHaveCount(0);
+  await expect(poster).toBeVisible();
+  await main.getByRole("button", { name: "Show all" }).click();
+  await expect(news).toBeVisible();
 });
 
 test("Settings shows the Gmail connection and filter rules", async ({ page }) => {

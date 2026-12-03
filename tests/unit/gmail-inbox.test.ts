@@ -15,7 +15,12 @@ import {
 import type { ServiceContext } from "@/server/services/context";
 import {
   addGmailFilter,
+  countUnreadEmails,
+  EMAIL_KEEP_DAYS,
   getCandidateEmail,
+  listEmails,
+  openEmail,
+  setEmailUnread,
   MAX_MESSAGES_PER_SCAN,
   listGmailFilters,
   removeGmailFilter,
@@ -79,8 +84,25 @@ class FakeGmail implements GmailClient {
     return { added, historyId: String(this.historyId) };
   }
   async listMessages(query: string) {
+    // The per-scan read/unread refresh: not part of the scan's call log.
+    if (query.startsWith("is:unread")) {
+      return [...this.box.values()].filter((m) => m.labelIds?.includes("UNREAD")).map((m) => ({ id: m.id, threadId: m.threadId }));
+    }
     this.calls.push(`search:${query}`);
     return [...this.box.values()].map((m) => ({ id: m.id, threadId: m.threadId }));
+  }
+  modified: string[] = [];
+  async setUnread(id: string, unread: boolean) {
+    const m = this.box.get(id);
+    if (!m) throw new GoogleApiError(404, "gone");
+    const labels = (m.labelIds ?? []).filter((l) => l !== "UNREAD");
+    m.labelIds = unread ? [...labels, "UNREAD"] : labels;
+    this.modified.push(`${id}:${unread ? "unread" : "read"}`);
+  }
+  /** Someone reads the email in Gmail itself. */
+  readInGmail(id: string) {
+    const m = this.box.get(id)!;
+    m.labelIds = (m.labelIds ?? []).filter((l) => l !== "UNREAD");
   }
   /** Simulates Google's per-minute limit: reads after this many fail with a quota error. */
   quotaAfter = Infinity;
@@ -108,6 +130,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await testDb.db.delete(schema.candidates);
+  await testDb.db.delete(schema.emails);
   await testDb.db.delete(schema.items);
   await testDb.db.delete(schema.gmailFilters);
   await testDb.db.delete(schema.googleConnections);
@@ -299,5 +322,94 @@ describe("Show full email", () => {
     await testDb.db.delete(schema.googleConnections);
     await expect(getCandidateEmail(c!.id)).rejects.toThrow(/isn't connected/);
     await expect(getCandidateEmail("00000000-0000-0000-0000-000000000000")).rejects.toThrow(/no longer exists/);
+  });
+});
+
+describe("All mail", () => {
+  const unread = (m: GmailMessage) => ({ ...m, labelIds: [...(m.labelIds ?? []), "UNREAD"] });
+  const POSTER: GmailMessage = {
+    id: "poster",
+    threadId: "t-poster",
+    internalDate: String(now.getTime() - 7_200_000),
+    labelIds: ["INBOX", "UNREAD"],
+    snippet: "Join us &amp; bring friends",
+    payload: {
+      mimeType: "multipart/mixed",
+      headers: [
+        { name: "Subject", value: "Cultural night" },
+        { name: "From", value: '"Cultural Society" <cult@pilani.bits-pilani.ac.in>' },
+      ],
+      parts: [
+        { mimeType: "text/html", body: { data: b64('<p>Join us!</p><img src="cid:poster1"><img src="https://x.example/track.gif" width="1" height="1">') } },
+        { mimeType: "image/png", filename: "poster.png", headers: [{ name: "Content-ID", value: "<poster1>" }], body: { attachmentId: "a1", size: 9000 } },
+        { mimeType: "application/pdf", filename: "Schedule.pdf", headers: [{ name: "Content-Disposition", value: "attachment" }], body: { attachmentId: "a2", size: 1000 } },
+      ],
+    },
+  };
+
+  const setScopes = (scopes: string[]) => testDb.db.update(schema.googleConnections).set({ scopes });
+
+  it("lists every email the scan reads, newest first, with what Orbit can't show", async () => {
+    await addGmailFilter({ kind: "block", matchType: "keyword", value: "quiz" });
+    gmail.deliver(unread(QUIZ)); // ignored by the date finder, still listed
+    gmail.deliver(POSTER);
+    gmail.deliver(HACK);
+    gmail.deliver(PROMO); // promotions tab: not read at all
+    await scanGmail(ctx);
+    const list = await listEmails();
+    expect(list).toHaveLength(3);
+    expect(list.at(-1)!.subject).toBe("Cultural night"); // the oldest
+    const poster = list.find((e) => e.gmailMessageId === "poster")!;
+    expect(poster).toMatchObject({
+      fromName: "Cultural Society",
+      preview: "Join us & bring friends",
+      unread: true,
+      pictures: 1,
+      mostlyPicture: true,
+      attachments: [{ name: "Schedule.pdf", type: "application/pdf" }],
+      gmailUrl: "https://mail.google.com/mail/?authuser=me%40gmail.com#all/t-poster",
+    });
+    expect(list.find((e) => e.gmailMessageId === "h1")).toMatchObject({ unread: false, hasSuggestion: true, attachments: [], pictures: 0 });
+    expect(list.find((e) => e.gmailMessageId === "q1")).toMatchObject({ unread: true, hasSuggestion: false });
+    expect(await countUnreadEmails()).toBe(2);
+  });
+
+  it("opening an email marks it read in Orbit and in Gmail; Mark unread puts it back", async () => {
+    await setScopes(["https://www.googleapis.com/auth/gmail.modify"]);
+    gmail.deliver(unread(QUIZ));
+    await scanGmail(ctx);
+    const opened = await openEmail("q1");
+    expect(opened).toMatchObject({ subject: "DBMS Quiz 2", inGmail: true });
+    expect(gmail.modified).toEqual(["q1:read"]);
+    expect(await countUnreadEmails()).toBe(0);
+
+    await openEmail("q1"); // already read: Gmail isn't touched again
+    expect(gmail.modified).toEqual(["q1:read"]);
+
+    expect(await setEmailUnread("q1", true)).toEqual({ inGmail: true });
+    expect(gmail.box.get("q1")!.labelIds).toContain("UNREAD");
+    expect(await countUnreadEmails()).toBe(1);
+  });
+
+  it("without the newer Gmail permission, read/unread changes stay in Orbit", async () => {
+    await setScopes(["https://www.googleapis.com/auth/gmail.readonly"]);
+    gmail.deliver(unread(QUIZ));
+    await scanGmail(ctx);
+    expect(await openEmail("q1")).toMatchObject({ inGmail: false });
+    expect(gmail.modified).toEqual([]);
+    expect(await countUnreadEmails()).toBe(0);
+  });
+
+  it("follows emails read in Gmail itself, and forgets emails older than the keep window", async () => {
+    gmail.deliver(unread(QUIZ));
+    await scanGmail(ctx);
+    expect(await countUnreadEmails()).toBe(1);
+    gmail.readInGmail("q1");
+    await scanGmail(ctx);
+    expect(await countUnreadEmails()).toBe(0);
+
+    const later = new Date(now.getTime() + (EMAIL_KEEP_DAYS + 1) * 86_400_000);
+    await scanGmail({ now: later });
+    expect(await listEmails()).toEqual([]);
   });
 });

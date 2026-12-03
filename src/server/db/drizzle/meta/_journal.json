@@ -64,6 +64,13 @@
       "when": 1796291227294,
       "tag": "0008_no_email",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796292731925,
+      "tag": "0009_all_mail",
+      "breakpoints": true
     }
   ]
 }

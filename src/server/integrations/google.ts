@@ -303,11 +303,13 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
 /**
- * Read mail only. Orbit never sends email — not even to the account itself (the user's rule,
- * 2026-12-03): there is no send scope and no send code, and the client below can only make
- * GET requests.
+ * Orbit never sends email — not even to the account itself (the user's rule, 2026-12-03).
+ * `gmail.modify` (which includes reading) is asked for only so an email opened in Orbit is
+ * marked read in Gmail. Google's scope would also allow sending, so the guarantee is the client
+ * below: it reads, and its only write is adding/removing the UNREAD label on one message.
  */
-export const GMAIL_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"];
+export const GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
+export const GMAIL_SCOPES = ["openid", "email", GMAIL_MODIFY_SCOPE];
 
 export type GmailMessageRef = { id: string; threadId: string };
 
@@ -317,15 +319,37 @@ export interface GmailClient {
   listHistory(startHistoryId: string, pageToken?: string): Promise<{ added: GmailMessageRef[]; historyId: string; nextPageToken?: string }>;
   listMessages(query: string, max: number): Promise<GmailMessageRef[]>;
   getMessage(id: string): Promise<GmailMessage>;
+  /** The one write: mark one message read or unread. */
+  setUnread(id: string, unread: boolean): Promise<void>;
+}
+
+const UNREAD_ONLY = (body: unknown) => {
+  const b = body as { addLabelIds?: unknown; removeLabelIds?: unknown };
+  const keys = Object.keys(b ?? {});
+  const isUnread = (v: unknown) => Array.isArray(v) && v.length === 1 && v[0] === "UNREAD";
+  return keys.length === 1 && (isUnread(b.addLabelIds) || isUnread(b.removeLabelIds));
+};
+
+/**
+ * Refuses everything except reads and the UNREAD label change. Exported for its unit test.
+ * Anything to do with sending, drafts, trash, delete or other labels never reaches Gmail.
+ */
+export function assertAllowedGmailCall(method: string, path: string, body?: unknown) {
+  if (method === "GET" && !/\/(send|drafts)\b/.test(path)) return;
+  if (method === "POST" && /^\/messages\/[\w-]+\/modify$/.test(path) && UNREAD_ONLY(body)) return;
+  throw new Error("Orbit only reads Gmail and marks emails read/unread");
 }
 
 export function restGmailClient(getAccessToken: () => Promise<string>): GmailClient {
-  // Read-only by construction: no method other than GET ever reaches Gmail.
-  async function call<T>(method: "GET", path: string): Promise<T> {
-    if (method !== "GET" || /\/(send|drafts)\b/.test(path)) throw new Error("Orbit only reads Gmail");
+  async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    assertAllowedGmailCall(method, path, body);
     const res = await fetch(`${GMAIL_API}${path}`, {
       method,
-      headers: { authorization: `Bearer ${await getAccessToken()}` },
+      headers: {
+        authorization: `Bearer ${await getAccessToken()}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     });
     const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -356,5 +380,8 @@ export function restGmailClient(getAccessToken: () => Promise<string>): GmailCli
       return out.slice(0, max);
     },
     getMessage: (id) => call("GET", `/messages/${encodeURIComponent(id)}?format=full`),
+    async setUnread(id, unread) {
+      await call("POST", `/messages/${encodeURIComponent(id)}/modify`, unread ? { addLabelIds: ["UNREAD"] } : { removeLabelIds: ["UNREAD"] });
+    },
   };
 }

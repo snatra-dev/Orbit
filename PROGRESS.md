@@ -1,7 +1,7 @@
 # Orbit — progress
 
 **Current state:** All phases (1–8b) are done. **Orbit is live at https://orbit-snatra.vercel.app** (Vercel Hobby, region `bom1`; private GitHub repo `snatra-dev/Orbit`, every push to `main` deploys). Real accounts verified end to end on 2026-11-21/22: Supabase (Mumbai), Google sign-in (BITS + personal Gmail allowed), Google Calendar and Gmail (personal Gmail via the Personal-mode project `orbit-integrations`; BITS mail is forwarded there), phone PWA + push notifications, Supabase `pg_cron` tick every 15 min (answers 200). Locally the campus network blocks port 6543, so `.env.local` uses the session pooler on 5432; Vercel uses the transaction pooler on 6543.
-**Next:** All mail tab + mark-as-read + attachments notice (see Phase 8b below). Open items are the user's: the Claude connector (their BITS Claude account is suspended by Anthropic, so they'll connect from their personal Claude account), optional Telegram, and tidying spare client secrets in the Google project. Ideas if asked: easier setup for friends (Deploy button, auto-migrate, secret script).
+**Next:** nothing planned. Open items: the user reconnects Gmail once for read/unread (2026-12-03). Other open items are the user's: the Claude connector (their BITS Claude account is suspended by Anthropic, so they'll connect from their personal Claude account), optional Telegram, and tidying spare client secrets in the Google project. Ideas if asked: easier setup for friends (Deploy button, auto-migrate, secret script).
 
 Last updated: 2026-12-03
 
@@ -31,7 +31,7 @@ Last updated: 2026-12-03
 - **College Gmail direct (2026-12-03):** Gmail now reads the **BITS mailbox itself** through a third Personal-mode project `orbit-gmail`, owned by the BITS account (`GOOGLE_GMAIL_CLIENT_ID/SECRET` in Vercel). Calendar stays on the personal account. Forwarding to the personal Gmail can be turned off.
 - **Orbit never sends email (user's rule, 2026-12-03):** digest, email reminders and all send code removed (migration `0008_no_email`), Gmail scope read-only, Gmail client GET-only.
 - **Calendar reconnect fix:** disconnect + reconnect used to duplicate every event; `relinkCalendarEvents()` now links existing events back (2 duplicates in the user's calendar were removed by hand).
-- **Next (agreed with the user, not built yet):** an **All mail** tab in the Inbox (every scanned email, read in Orbit), **mark as read in BITS Gmail** when opened (needs `gmail.modify`; the user OK'd it as long as Orbit never sends — keep the client limited to the UNREAD label), and a notice for attachments/pictures Orbit can't show with an Open in Gmail button.
+- **All mail (2026-12-03):** Inbox now has two tabs, Suggestions and **All mail** (every email the scan reads, kept 60 days, migration `0009_all_mail`). Opening an email shows it as text and marks it **read in the BITS Gmail** (scope `gmail.modify`, which the user OK'd on the condition Orbit never sends — the client allows only reads and the UNREAD label); Mark unread; Unread only filter; reading in Gmail shows in Orbit after the next scan. Emails with attachments/pictures get icons and a "Orbit can't show …" notice with Open in Gmail ("mostly a picture" for posters). Needs one Gmail reconnect for the new permission; until then read marks stay in Orbit (banner). Tests: 243 unit/service + inbox/mobile Playwright.
 
 ## Phase 8a — what exists now
 

@@ -2,12 +2,15 @@ import { Inbox, MailX } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CandidateCard, type CandidateCardData } from "@/components/inbox/candidate-card";
+import { MailList, type MailRow } from "@/components/inbox/mail-list";
 import { ScanButton } from "@/components/inbox/scan-button";
 import { EmptyState, Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { requireUserOrRedirect } from "@/server/auth";
 import { listAreas } from "@/server/services/areas";
 import { listCandidates, type CandidateView } from "@/server/services/candidates";
+import { canMarkRead, countUnreadEmails, listEmails, type EmailRow } from "@/server/services/gmail";
 import { getConnection } from "@/server/services/google";
 import { listItems } from "@/server/services/items";
 
@@ -34,37 +37,97 @@ function toCard(c: CandidateView): CandidateCardData {
   };
 }
 
+function toRow(e: EmailRow): MailRow {
+  return {
+    messageId: e.gmailMessageId,
+    subject: e.subject,
+    fromName: e.fromName,
+    fromEmail: e.fromEmail,
+    sentAt: e.sentAt.toISOString(),
+    preview: e.preview,
+    unread: e.unread,
+    attachments: e.attachments,
+    pictures: e.pictures,
+    mostlyPicture: e.mostlyPicture,
+    gmailUrl: e.gmailUrl,
+    hasSuggestion: e.hasSuggestion,
+  };
+}
+
 const lastScan = (d: Date | null | undefined) =>
   d
     ? `Last scan ${new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(d)}`
     : "Not scanned yet";
 
-/** Review inbox: dates found in Gmail. Nothing reaches the tracker until it's approved here. */
-export default async function InboxPage() {
-  await requireUserOrRedirect();
-  const now = new Date();
-  const gmail = await getConnection("gmail");
-  const pending = await listCandidates("pending");
-  const areas = await listAreas();
-  const open = await listItems({ status: "open" }, { now });
-
-  const areaOptions = areas.map((a) => ({ id: a.id, name: a.name }));
-  const itemOptions = open.map((i) => ({ id: i.id, title: i.title, at: iso(i.dueAt ?? i.startAt) }));
-
-  return (
-    <Page
-      title="Review inbox"
-      subtitle={gmail ? `Dates found in ${gmail.googleEmail}'s email · ${lastScan(gmail.lastSyncAt)}` : "Dates found in your email, waiting for your approval"}
-      actions={gmail ? <ScanButton /> : null}
+function Tabs({ active, pending, unread }: { active: "suggestions" | "mail"; pending: number; unread: number }) {
+  const tab = (key: "suggestions" | "mail", href: string, label: string, n: number) => (
+    <Link
+      href={href}
+      aria-current={active === key ? "page" : undefined}
+      className={cn(
+        "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition-colors",
+        active === key ? "bg-background font-medium shadow-sm" : "text-muted-foreground hover:text-foreground",
+      )}
     >
-      {!gmail ? (
+      {label}
+      {n ? <span className="rounded-full bg-primary/15 px-1.5 text-xs text-primary tabular-nums">{n > 99 ? "99+" : n}</span> : null}
+    </Link>
+  );
+  return (
+    <nav aria-label="Inbox" className="mb-4 inline-flex gap-1 rounded-xl bg-muted p-1">
+      {tab("suggestions", "/inbox", "Suggestions", pending)}
+      {tab("mail", "/inbox?tab=mail", "All mail", unread)}
+    </nav>
+  );
+}
+
+/**
+ * Inbox: Suggestions (dates found in Gmail, nothing reaches the tracker until approved) and
+ * All mail (every email the scan read, to read in Orbit).
+ */
+export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
+  await requireUserOrRedirect();
+  const tab = (await searchParams).tab === "mail" ? "mail" : "suggestions";
+  const now = new Date();
+  const [gmail, pending, unread] = await Promise.all([getConnection("gmail"), listCandidates("pending"), countUnreadEmails()]);
+
+  const header = {
+    title: "Inbox",
+    subtitle: gmail ? `${gmail.googleEmail} · ${lastScan(gmail.lastSyncAt)}` : "Your email, and the dates found in it",
+    actions: gmail ? <ScanButton /> : null,
+  };
+
+  if (!gmail) {
+    return (
+      <Page {...header}>
         <EmptyState icon={MailX} title="Gmail isn't connected">
           <span className="block">Connect Gmail and Orbit will look for deadlines and events in new mail and list them here for you to check.</span>
           <Button asChild className="mt-4">
             <Link href="/settings#gmail">Connect Gmail in Settings</Link>
           </Button>
         </EmptyState>
-      ) : pending.length === 0 ? (
+      </Page>
+    );
+  }
+
+  if (tab === "mail") {
+    const rows = await listEmails();
+    return (
+      <Page {...header}>
+        <Tabs active="mail" pending={pending.length} unread={unread} />
+        <MailList rows={rows.map(toRow)} canMarkRead={canMarkRead(gmail)} />
+      </Page>
+    );
+  }
+
+  const [areas, open] = await Promise.all([listAreas(), listItems({ status: "open" }, { now })]);
+  const areaOptions = areas.map((a) => ({ id: a.id, name: a.name }));
+  const itemOptions = open.map((i) => ({ id: i.id, title: i.title, at: iso(i.dueAt ?? i.startAt) }));
+
+  return (
+    <Page {...header}>
+      <Tabs active="suggestions" pending={pending.length} unread={unread} />
+      {pending.length === 0 ? (
         <EmptyState icon={Inbox} title="Inbox zero">
           Nothing waiting. New dates from your email will appear here after the next scan.
         </EmptyState>

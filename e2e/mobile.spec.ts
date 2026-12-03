@@ -14,7 +14,7 @@ test("phone: floating add button opens quick add", async ({ page }) => {
   await expect(page.getByRole("button", { name: title, exact: true })).toBeVisible();
 });
 
-test("phone: the bottom bar reaches the Review inbox and shows how many are waiting", async ({ page }) => {
+test("phone: the bottom bar reaches the Inbox and shows how many are waiting", async ({ page }) => {
   await page.goto("/today");
   const nav = page.getByRole("navigation", { name: "Main" });
   const inbox = nav.getByRole("link", { name: /Inbox/ });

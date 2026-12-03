@@ -162,5 +162,8 @@ The Gmail connection is a `google_connections` row with `purpose = gmail`; `gmai
 ### `llm_usage`
 `local_date date unique`, `emails_processed int` — enforces the daily cap (incremented atomically before each AI call: `update … where emails_processed < cap`).
 
+### `emails` (migration `0009_all_mail.sql`, 2026-12-03)
+The Inbox's All mail list: one row per email the scan read. `gmail_message_id` (unique), `gmail_thread_id`, `subject`, `from_name`, `from_email`, `sent_at` (indexed), `preview` (Gmail's snippet), `unread` (mirrors Gmail's UNREAD label), `attachments` jsonb `[{name, type}]`, `pictures` int, `mostly_picture` bool. No body is stored. Rows older than 60 days are deleted by the scan.
+
 ### No email (migration `0008_no_email.sql`, 2026-12-03)
 Orbit never sends email. Dropped `candidates.digest_sent_at`, `settings.gmail_digest_enabled` and `settings.channel_email`. The `reminder_channel` enum still lists `email` (unused).

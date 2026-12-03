@@ -325,6 +325,36 @@ export const candidates = pgTable(
   (t) => [index("candidates_status_idx").on(t.status, t.createdAt)],
 ).enableRLS();
 
+/**
+ * All mail (2026-12-03): one row per email the scan read, for the Inbox's All mail tab. Only
+ * what the list needs is stored; the body is fetched from Gmail when the email is opened.
+ * Rows older than EMAIL_KEEP_DAYS are deleted by the scan.
+ */
+export const emails = pgTable(
+  "emails",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    gmailMessageId: text("gmail_message_id").notNull().unique(),
+    gmailThreadId: text("gmail_thread_id").notNull(),
+    subject: text("subject").notNull(),
+    fromName: text("from_name").notNull(),
+    fromEmail: text("from_email").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull(),
+    /** Gmail's own short preview of the body. */
+    preview: text("preview").notNull().default(""),
+    /** Mirrors Gmail's UNREAD label (refreshed every scan; opening in Orbit marks it read). */
+    unread: boolean("unread").notNull().default(true),
+    /** Files attached to the email (name + type), which Orbit can't show. */
+    attachments: jsonb("attachments").$type<{ name: string; type: string }[]>().notNull().default([]),
+    /** Pictures in the email body (inline or linked), which Orbit can't show. */
+    pictures: integer("pictures").notNull().default(0),
+    /** The message is mostly a picture (a poster) with little or no text. */
+    mostlyPicture: boolean("mostly_picture").notNull().default(false),
+    ...timestamps,
+  },
+  (t) => [index("emails_sent_at_idx").on(t.sentAt)],
+).enableRLS();
+
 /** Settings → Gmail: which mail to look at (allow) or ignore (block). */
 export const gmailFilters = pgTable(
   "gmail_filters",

@@ -140,5 +140,30 @@ async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
         dedupeKey: `e2e-news-${project}`,
       },
     ]);
+    // All mail: an unread poster with a PDF, and a read email a date was found in.
+    const mail = { gmailThreadId: "thread-e2e", fromEmail: "prof@pilani.bits-pilani.ac.in" };
+    await db.insert(schema.emails).values([
+      {
+        ...mail,
+        gmailMessageId: `m-poster-${project}`,
+        subject: `Cultural night (${project})`,
+        fromName: "Cultural Society",
+        sentAt: new Date(),
+        preview: "Join us this Saturday",
+        unread: true,
+        attachments: [{ name: "Schedule.pdf", type: "application/pdf" }],
+        pictures: 1,
+        mostlyPicture: true,
+      },
+      {
+        ...mail,
+        gmailMessageId: `m-news-${project}`,
+        subject: `Weekly newsletter (${project})`,
+        fromName: "Prof X",
+        sentAt: new Date(Date.now() - 3_600_000),
+        preview: "Feedback by Friday",
+        unread: false,
+      },
+    ]);
   }
 }

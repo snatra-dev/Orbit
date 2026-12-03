@@ -52,9 +52,22 @@ export async function restoreCandidateAction(id: string) {
 
 /** Read-only, so no revalidation (unlike `run`): opening an email shouldn't refresh the page. */
 export async function getCandidateEmailAction(id: string): Promise<ActionResult<gmail.FullEmail>> {
+  return quiet(() => gmail.getCandidateEmail(id));
+}
+
+/** All mail: open (fetch + mark read). No revalidation, so the list doesn't jump while reading. */
+export async function openEmailAction(messageId: string) {
+  return quiet(() => gmail.openEmail(messageId));
+}
+
+export async function setEmailUnreadAction(messageId: string, unread: boolean) {
+  return quiet(() => gmail.setEmailUnread(messageId, unread));
+}
+
+async function quiet<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   try {
     await requireUser();
-    return { ok: true, data: await gmail.getCandidateEmail(id) };
+    return { ok: true, data: await fn() };
   } catch (error) {
     if (error instanceof ValidationError || error instanceof NotFoundError || error instanceof UnauthorizedError) {
       return { ok: false, error: error.message };

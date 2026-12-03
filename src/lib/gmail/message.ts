@@ -7,7 +7,7 @@ export type GmailPart = {
   mimeType?: string;
   filename?: string;
   headers?: { name: string; value: string }[];
-  body?: { data?: string; size?: number };
+  body?: { data?: string; size?: number; attachmentId?: string };
   parts?: GmailPart[];
 };
 
@@ -105,6 +105,55 @@ export function parseGmailMessage(message: GmailMessage, options: { keepQuoted?:
     fromEmail,
     date,
     text: (options.keepQuoted ? body.replace(/\r\n/g, "\n").trim() : stripQuoted(body.replace(/\r\n/g, "\n"))).slice(0, MAX_TEXT),
+  };
+}
+
+/** For the All mail list: what the row shows, and what Orbit can't show (files, pictures). */
+export type EmailSummary = {
+  fromName: string;
+  preview: string;
+  unread: boolean;
+  attachments: { name: string; type: string }[];
+  pictures: number;
+  mostlyPicture: boolean;
+};
+
+/** An email with at most this much text next to its pictures is "mostly a picture" (a poster). */
+const POSTER_TEXT_CHARS = 150;
+
+/** Linked pictures in HTML, without 1×1 tracking pixels. */
+function linkedPictures(html: string): number {
+  return (html.match(/<img\b[^>]*>/gi) ?? []).filter(
+    (tag) => /\bsrc\s*=\s*["']?https?:/i.test(tag) && !/\b(width|height)\s*=\s*["']?[01]["'\s>/]/i.test(tag),
+  ).length;
+}
+
+export function summariseGmailMessage(message: GmailMessage): EmailSummary {
+  const attachments: EmailSummary["attachments"] = [];
+  let pictures = 0;
+  const walk = (part: GmailPart | undefined) => {
+    if (!part) return;
+    if (part.filename) {
+      const inline = Boolean(header(part, "Content-ID")) || /^inline/i.test(header(part, "Content-Disposition"));
+      if (part.mimeType?.startsWith("image/") && inline) pictures++;
+      else attachments.push({ name: part.filename, type: part.mimeType ?? "application/octet-stream" });
+    }
+    part.parts?.forEach(walk);
+  };
+  walk(message.payload);
+  const html = findBody(message.payload, "text/html");
+  if (html) pictures += linkedPictures(html);
+
+  const from = header(message.payload, "From").trim();
+  const name = /^"?([^"<]*?)"?\s*</.exec(from)?.[1]?.trim();
+  const text = parseGmailMessage(message).text.replace(/\s+/g, " ").trim();
+  return {
+    fromName: name || (/<([^>]+)>/.exec(from)?.[1] ?? from),
+    preview: htmlToText(message.snippet ?? ""),
+    unread: (message.labelIds ?? []).includes("UNREAD"),
+    attachments,
+    pictures,
+    mostlyPicture: (pictures > 0 || attachments.some((a) => a.type.startsWith("image/"))) && text.length <= POSTER_TEXT_CHARS,
   };
 }
 

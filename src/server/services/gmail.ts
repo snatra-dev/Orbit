@@ -1,12 +1,12 @@
 import "server-only";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lt, notInArray } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
-import { parseGmailMessage } from "@/lib/gmail/message";
+import { gmailThreadUrl, parseGmailMessage, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
-import { GoogleApiError, type GmailMessageRef } from "../integrations/google";
+import { GMAIL_MODIFY_SCOPE, GoogleApiError, type GmailMessageRef } from "../integrations/google";
 import { listAreas } from "./areas";
 import { addCandidates } from "./candidates";
 import { getConnection, gmailClient, updateConnection } from "./google";
@@ -19,7 +19,7 @@ import { getSettings } from "./settings";
  * `settings.gmail_scan_hours`, and from Settings / the inbox ("Scan now").
  */
 
-const { gmailFilters } = schema;
+const { gmailFilters, emails } = schema;
 const FIRST_SCAN_QUERY = `${GMAIL_SCAN_QUERY} newer_than:7d`;
 const RECOVERY_QUERY = `${GMAIL_SCAN_QUERY} newer_than:3d`;
 /**
@@ -91,6 +91,8 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
       const raw = await gmail.getMessage(ref.id);
       const email = parseGmailMessage(raw);
       if (!labelsAllowReading(raw.labelIds ?? [], email.fromEmail)) continue;
+      // All mail lists every email the scan reads; the filters below only steer the date finder.
+      await saveEmail(raw, email);
       if (!shouldRead(email, filters)) continue;
       result.read++;
       const { found, by } = await extract(email, { now: ctx.now, areaSlugs });
@@ -110,6 +112,7 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
     await updateConnection("gmail", { lastError: "Gmail asked Orbit to slow down; the rest is read on the next scan." });
     return result;
   }
+  await refreshUnread(ctx);
   await updateConnection("gmail", { lastSyncAt: ctx.now, lastError: null });
   await db().update(schema.googleConnections).set({ gmailHistoryId: nextCursor }).where(eq(schema.googleConnections.purpose, "gmail"));
   return result;
@@ -124,8 +127,96 @@ export async function scanGmailIfDue(ctx: { now: Date }) {
   return scanGmail(ctx);
 }
 
-/** After connecting: start from now (the first scan still looks back a week). */
+// ---------------------------------------------------------------------------
+// All mail (every email the scan reads) and opening one
+// ---------------------------------------------------------------------------
+
+/** How long the All mail list keeps an email. */
+export const EMAIL_KEEP_DAYS = 60;
+/** Unread ids fetched per scan to mirror Gmail's read/unread state. */
+const UNREAD_SYNC_MAX = 500;
+
+async function saveEmail(raw: GmailMessage, email: ParsedEmail) {
+  const s = summariseGmailMessage(raw);
+  const values = {
+    gmailThreadId: email.threadId,
+    subject: email.subject,
+    fromName: s.fromName,
+    fromEmail: email.fromEmail,
+    sentAt: email.date,
+    preview: s.preview.slice(0, 300),
+    unread: s.unread,
+    attachments: s.attachments.slice(0, 20),
+    pictures: s.pictures,
+    mostlyPicture: s.mostlyPicture,
+  };
+  await db()
+    .insert(emails)
+    .values({ gmailMessageId: email.id, ...values })
+    .onConflictDoUpdate({ target: emails.gmailMessageId, set: { ...values, updatedAt: new Date() } });
+}
+
+/**
+ * Mirrors Gmail's read/unread onto the stored emails (so reading in Gmail shows in Orbit),
+ * and forgets emails older than EMAIL_KEEP_DAYS. One list call per scan.
+ */
+async function refreshUnread(ctx: { now: Date }) {
+  const cutoff = new Date(ctx.now.getTime() - EMAIL_KEEP_DAYS * 86_400_000);
+  await db().delete(emails).where(lt(emails.sentAt, cutoff));
+  const unread = await gmailClient().listMessages(`is:unread newer_than:${EMAIL_KEEP_DAYS}d`, UNREAD_SYNC_MAX);
+  const ids = unread.map((m) => m.id);
+  if (ids.length) await db().update(emails).set({ unread: true }).where(and(inArray(emails.gmailMessageId, ids), eq(emails.unread, false)));
+  // A full page may be cut short: then don't conclude that the rest were read.
+  if (ids.length < UNREAD_SYNC_MAX) {
+    await db()
+      .update(emails)
+      .set({ unread: false })
+      .where(and(eq(emails.unread, true), ids.length ? notInArray(emails.gmailMessageId, ids) : undefined));
+  }
+}
+
+export type EmailRow = typeof emails.$inferSelect & { gmailUrl: string; hasSuggestion: boolean };
+
+/** All mail, newest first. `hasSuggestion` = a date from it is waiting in Suggestions. */
+export async function listEmails(opts: { limit?: number; unreadOnly?: boolean } = {}): Promise<EmailRow[]> {
+  const conn = await getConnection("gmail");
+  const rows = await db()
+    .select()
+    .from(emails)
+    .where(opts.unreadOnly ? eq(emails.unread, true) : undefined)
+    .orderBy(desc(emails.sentAt))
+    .limit(opts.limit ?? 200);
+  const withDates = rows.length
+    ? await db()
+        .selectDistinct({ id: schema.candidates.gmailMessageId })
+        .from(schema.candidates)
+        .where(and(eq(schema.candidates.status, "pending"), inArray(schema.candidates.gmailMessageId, rows.map((r) => r.gmailMessageId))))
+    : [];
+  const suggested = new Set(withDates.map((r) => r.id));
+  return rows.map((r) => ({ ...r, gmailUrl: gmailThreadUrl(r.gmailThreadId, conn?.googleEmail), hasSuggestion: suggested.has(r.gmailMessageId) }));
+}
+
+export async function countUnreadEmails(): Promise<number> {
+  const [row] = await db().select({ n: count() }).from(emails).where(eq(emails.unread, true));
+  return row?.n ?? 0;
+}
+
 export type FullEmail = { subject: string; from: string; date: string; text: string };
+
+async function fetchFullEmail(messageId: string): Promise<FullEmail> {
+  if (!(await getConnection("gmail"))) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
+  let message;
+  try {
+    message = await gmailClient().getMessage(messageId);
+  } catch (error) {
+    if (error instanceof GoogleApiError && error.status === 404) {
+      throw new NotFoundError("This email is no longer in your Gmail — it may have been deleted.");
+    }
+    throw error;
+  }
+  const email = parseGmailMessage(message, { keepQuoted: true });
+  return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+}
 
 /**
  * The email a Review-inbox suggestion came from, fetched from Gmail on demand ("Show full
@@ -139,19 +230,42 @@ export async function getCandidateEmail(candidateId: string): Promise<FullEmail>
     .where(eq(schema.candidates.id, candidateId))
     .limit(1);
   if (!row) throw new NotFoundError("That suggestion no longer exists.");
-  if (!(await getConnection("gmail"))) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
-  let message;
+  return fetchFullEmail(row.messageId);
+}
+
+/** Can Orbit change read/unread in Gmail? Connections made before 2026-12-03 only read. */
+export function canMarkRead(conn: { scopes: string[] } | null): boolean {
+  return Boolean(conn?.scopes.includes(GMAIL_MODIFY_SCOPE));
+}
+
+/**
+ * Read/unread for one email: in Orbit always, in Gmail when the connection allows it. Returns
+ * whether Gmail was updated too.
+ */
+export async function setEmailUnread(messageId: string, unread: boolean): Promise<{ inGmail: boolean }> {
+  const [row] = await db().update(emails).set({ unread }).where(eq(emails.gmailMessageId, messageId)).returning({ id: emails.id });
+  if (!row) throw new NotFoundError("That email is no longer in the list.");
+  const conn = await getConnection("gmail");
+  if (!conn || conn.status !== "ok" || !canMarkRead(conn)) return { inGmail: false };
   try {
-    message = await gmailClient().getMessage(row.messageId);
+    await gmailClient().setUnread(messageId, unread);
+    return { inGmail: true };
   } catch (error) {
-    if (error instanceof GoogleApiError && error.status === 404) {
-      throw new NotFoundError("This email is no longer in your Gmail — it may have been deleted.");
-    }
+    // Deleted in Gmail, or permission missing: Orbit's own mark still stands.
+    if (error instanceof GoogleApiError && (error.status === 404 || error.status === 403)) return { inGmail: false };
     throw error;
   }
-  const email = parseGmailMessage(message, { keepQuoted: true });
-  return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
 }
+
+/** Opening an email in All mail: fetch it from Gmail and mark it read (Orbit + Gmail). */
+export async function openEmail(messageId: string): Promise<FullEmail & { inGmail: boolean }> {
+  const email = await fetchFullEmail(messageId);
+  const [row] = await db().select({ unread: emails.unread }).from(emails).where(eq(emails.gmailMessageId, messageId)).limit(1);
+  const marked = row?.unread ? await setEmailUnread(messageId, false) : { inGmail: false };
+  return { ...email, inGmail: marked.inGmail };
+}
+
+/** After connecting: start from now (the first scan still looks back a week). */
 
 export async function resetGmailCursor() {
   await db().update(schema.googleConnections).set({ gmailHistoryId: null, lastSyncAt: null }).where(eq(schema.googleConnections.purpose, "gmail"));
