@@ -29,6 +29,7 @@ Item detail opens as a sheet over the current view, not a separate page. Any vie
 |---|---|---|---|
 | `ALL /api/auth/[...all]` | Better Auth | Sign-in, sessions, passkeys, OAuth server endpoints for MCP | 1 |
 | `GET /api/google/connect[?purpose=gmail]` | session | Start the Calendar (default) or Gmail OAuth flow (Personal-mode client, offline access, consent prompt, PKCE S256 + `state`/purpose in an httpOnly cookie). Gmail scope: `gmail.modify` (read + the UNREAD label only; see `assertAllowedGmailCall`). Gmail may use its own client (`GOOGLE_GMAIL_CLIENT_ID`) | 4, 7 |
+| `GET /api/gmail/open?m=<gmail message id>` / `?s=<suggestion id>` | session | "Open in Gmail": reads the email's Message-ID from Gmail and redirects to a Gmail search for it (`rfc822msgid:`), which opens exactly that email; falls back to a subject search | 8b |
 | `GET /api/google/callback` | session + `state` | Checks state + granted scopes, stores the encrypted refresh token, finds/creates the "Orbit" calendar, back-fills items after responding; redirects to `/settings?google=connected\|denied\|missing_scopes\|expired\|api_disabled\|not_configured\|error` | 4 |
 | `POST /api/cron/tick` | `Authorization: Bearer CRON_SECRET` | Scheduler entry: reminders, Gmail scan, calendar pull, recurrence, retries, purge | 5 |
 | `GET /api/cron/tick` | same (Vercel cron sends GET) | Backup trigger | 5 |
@@ -46,7 +47,7 @@ Shared behaviour: Zod-validated input, JSON errors `{ error: { code, message } }
 
 ### Rate limits (Phase 8)
 
-Per IP, per minute, in memory per server instance (best-effort on Vercel): `/api/mcp` 120, `/api/cron/tick` 20, `/api/telegram/webhook` 60, `/api/push/action` 30, `/api/google/connect` 10 → `429` with `Retry-After`. Better Auth (`/api/auth/*`): 60 plus its stricter built-in sign-in rules, production only. Server actions require a session and Next's origin check.
+Per IP, per minute, in memory per server instance (best-effort on Vercel): `/api/mcp` 120, `/api/cron/tick` 20, `/api/telegram/webhook` 60, `/api/push/action` 30, `/api/google/connect` 10, `/api/gmail/open` 60 → `429` with `Retry-After`. Better Auth (`/api/auth/*`): 60 plus its stricter built-in sign-in rules, production only. Server actions require a session and Next's origin check.
 
 ## Server actions (by service)
 

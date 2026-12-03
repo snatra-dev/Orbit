@@ -2,7 +2,8 @@ import "server-only";
 import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
-import { gmailThreadUrl, parseGmailMessage, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { gmailHome, gmailMessageIdUrl, gmailSubjectUrl, orbitGmailLink, parseGmailMessage, rfc822MessageId, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { env } from "@/lib/env";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
@@ -229,7 +230,6 @@ export const EMAILS_PAGE = 100;
  * `hasSuggestion` = a date from it is waiting in Suggestions.
  */
 export async function listEmails(opts: { limit?: number; before?: { sentAt: Date; id: string } } = {}): Promise<EmailRow[]> {
-  const conn = await getConnection("gmail");
   const b = opts.before;
   const rows = await db()
     .select()
@@ -244,7 +244,7 @@ export async function listEmails(opts: { limit?: number; before?: { sentAt: Date
         .where(and(eq(schema.candidates.status, "pending"), inArray(schema.candidates.gmailMessageId, rows.map((r) => r.gmailMessageId))))
     : [];
   const suggested = new Set(withDates.map((r) => r.id));
-  return rows.map((r) => ({ ...r, gmailUrl: gmailThreadUrl(r.gmailThreadId, conn?.googleEmail), hasSuggestion: suggested.has(r.gmailMessageId) }));
+  return rows.map((r) => ({ ...r, gmailUrl: orbitGmailLink(env().BETTER_AUTH_URL, { message: r.gmailMessageId }), hasSuggestion: suggested.has(r.gmailMessageId) }));
 }
 
 /** What the All mail screen gets for one email (plain JSON: dates as ISO strings). */
@@ -310,27 +310,72 @@ async function fetchFullEmail(messageId: string): Promise<FullEmail> {
  * UI renders as text (never as HTML), so nothing in the email can run in the app.
  */
 export async function getCandidateEmail(candidateId: string): Promise<FullEmail> {
+  if (!(await getConnection("gmail"))) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
+  const message = await candidateMessage(candidateId);
+  const email = parseGmailMessage(message, { keepQuoted: true });
+  return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+}
+
+/**
+ * The Gmail message a suggestion came from. A suggestion found in a previously connected
+ * Gmail (e.g. a forwarded copy) has an id this mailbox doesn't know: then the same email is
+ * looked up here by subject and date, and the suggestion re-pointed to it.
+ */
+async function candidateMessage(candidateId: string): Promise<GmailMessage> {
   const [row] = await db()
     .select({ messageId: schema.candidates.gmailMessageId, subject: schema.candidates.emailSubject, date: schema.candidates.emailDate })
     .from(schema.candidates)
     .where(eq(schema.candidates.id, candidateId))
     .limit(1);
   if (!row) throw new NotFoundError("That suggestion no longer exists.");
+  const direct = await getMessageOrNull(row.messageId);
+  if (direct) return direct;
+  const found = await findBySubject(row.subject, row.date);
+  if (!found) throw new NotFoundError("Orbit couldn't find this email in your Gmail. Use Open in Gmail to search for it.");
+  await db()
+    .update(schema.candidates)
+    .set({ gmailMessageId: found.id, gmailThreadId: found.threadId })
+    .where(eq(schema.candidates.gmailMessageId, row.messageId));
+  return found;
+}
+
+async function getMessageOrNull(id: string): Promise<GmailMessage | null> {
   try {
-    return await fetchFullEmail(row.messageId);
+    return await gmailClient().getMessage(id);
   } catch (error) {
-    if (!(error instanceof NotFoundError)) throw error;
-    // Found in a previously connected Gmail (e.g. a forwarded copy): look for the same
-    // email in this mailbox and remember it, so the link and this view work from now on.
-    const found = await findBySubject(row.subject, row.date);
-    if (!found) throw error;
-    await db()
-      .update(schema.candidates)
-      .set({ gmailMessageId: found.id, gmailThreadId: found.threadId })
-      .where(eq(schema.candidates.gmailMessageId, row.messageId));
-    const email = parseGmailMessage(found, { keepQuoted: true });
-    return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+    if (error instanceof GoogleApiError && error.status === 404) return null;
+    throw error;
   }
+}
+
+/**
+ * Where "Open in Gmail" goes (/api/gmail/open): a Gmail search for the email's Message-ID,
+ * which opens exactly that email. Falls back to a subject search, then to Gmail itself; never
+ * throws for Gmail trouble, since it's only a link.
+ */
+export async function gmailWebUrl(target: { message: string } | { suggestion: string }): Promise<string> {
+  const conn = await getConnection("gmail");
+  const account = conn?.googleEmail ?? null;
+  let subject: string | null = null;
+  try {
+    if ("suggestion" in target) {
+      const [row] = await db().select({ subject: schema.candidates.emailSubject }).from(schema.candidates).where(eq(schema.candidates.id, target.suggestion));
+      if (!row) throw new NotFoundError("That suggestion no longer exists.");
+      subject = row.subject;
+    } else {
+      const [row] = await db().select({ subject: emails.subject }).from(emails).where(eq(emails.gmailMessageId, target.message));
+      subject = row?.subject ?? null;
+    }
+    if (conn) {
+      const message = "suggestion" in target ? await candidateMessage(target.suggestion) : await getMessageOrNull(target.message);
+      const id = message && rfc822MessageId(message);
+      if (id) return gmailMessageIdUrl(id, account);
+    }
+  } catch (error) {
+    if (error instanceof NotFoundError && "suggestion" in target && subject === null) throw error;
+    if (!(error instanceof NotFoundError || error instanceof GoogleApiError)) console.error(error);
+  }
+  return subject ? gmailSubjectUrl(subject, account) : gmailHome(account);
 }
 
 /** The email in this mailbox with the same subject, sent within two days of `date`. */

@@ -162,17 +162,36 @@ export function searchableSubject(subject: string): string {
   return subject.replace(/^\s*((fwd?|fw|re)\s*:\s*)+/i, "").replace(/"/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/**
- * A Gmail search for the email by subject, for an email whose id isn't from this mailbox
- * (suggestions found in a previously connected Gmail, e.g. forwarded copies).
- */
-export function gmailSearchUrl(subject: string, accountEmail?: string | null): string {
-  const who = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";
-  return `https://mail.google.com/mail/${who}#search/${encodeURIComponent(`subject:"${searchableSubject(subject)}"`)}`;
+/** Gmail in the browser, signed in as `accountEmail` (its account chooser otherwise). */
+export function gmailHome(accountEmail?: string | null): string {
+  return `https://mail.google.com/mail/${accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : ""}`;
 }
 
-/** Opens the thread in Gmail for the given account. */
-export function gmailThreadUrl(threadId: string, accountEmail?: string | null): string {
-  const who = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";
-  return `https://mail.google.com/mail/${who}#all/${threadId}`;
+/**
+ * Opens one email in Gmail: a search for its RFC 822 Message-ID header, the one link form
+ * Gmail reliably honours (an API message/thread id in `#all/<id>` often just shows the inbox).
+ */
+export function gmailMessageIdUrl(rfc822MessageId: string, accountEmail?: string | null): string {
+  const id = rfc822MessageId.trim().replace(/^<|>$/g, "");
+  return `${gmailHome(accountEmail)}#search/${encodeURIComponent(`rfc822msgid:${id}`)}`;
+}
+
+/** Fallback when the Message-ID can't be read: search Gmail for the subject. */
+export function gmailSubjectUrl(subject: string, accountEmail?: string | null): string {
+  return `${gmailHome(accountEmail)}#search/${encodeURIComponent(`subject:"${searchableSubject(subject)}"`)}`;
+}
+
+/** The Message-ID header of a Gmail API message, if it has one. */
+export function rfc822MessageId(message: GmailMessage): string | null {
+  return message.payload?.headers?.find((h) => h.name.toLowerCase() === "message-id")?.value?.trim() || null;
+}
+
+/**
+ * Orbit's own "Open in Gmail" link. It goes through /api/gmail/open, which reads the email's
+ * Message-ID from Gmail and redirects to `gmailMessageIdUrl`. Absolute, so it can be saved
+ * in an item's links.
+ */
+export function orbitGmailLink(appUrl: string, target: { message: string } | { suggestion: string }): string {
+  const q = "message" in target ? `m=${encodeURIComponent(target.message)}` : `s=${encodeURIComponent(target.suggestion)}`;
+  return `${appUrl.replace(/\/$/, "")}/api/gmail/open?${q}`;
 }
