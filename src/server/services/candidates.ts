@@ -3,7 +3,8 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { dedupeKey, findLikelyDuplicate } from "@/lib/extract/duplicates";
 import type { ExtractedCandidate } from "@/lib/extract/types";
 import { gmailThreadUrl, type ParsedEmail } from "@/lib/gmail/message";
-import { candidateEditSchema, type CandidateEditInput } from "@/lib/validation/candidates";
+import { localParts } from "@/lib/time";
+import { candidateEditSchema, emailItemSchema, type CandidateEditInput, type EmailItemInput } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
@@ -16,7 +17,7 @@ import { createItem, getItem, listItems, updateItem, type ItemView } from "./ite
  * (as-is or edited), merges it into an existing item, or rejects it.
  */
 
-const { candidates, items, areas } = schema;
+const { candidates, items, areas, emails } = schema;
 export type CandidateRow = typeof candidates.$inferSelect;
 export type CandidateView = CandidateRow & {
   suggestedArea: { id: string; name: string; slug: string; color: string; icon: string } | null;
@@ -214,6 +215,66 @@ export async function mergeCandidate(input: { id: string; itemId: string }, ctx:
   );
   await resolve(c.id, "merged", target.id, ctx);
   return updated;
+}
+
+// ---------------------------------------------------------------------------
+// "Add to Orbit" from All mail
+// ---------------------------------------------------------------------------
+
+/** The add form's starting values: the date waiting in Suggestions for this email, if any. */
+export type EmailDraft = Required<Omit<EmailItemInput, "areaId">> & { areaId: string | null; fromSuggestion: boolean };
+
+async function getEmail(messageId: string) {
+  const [row] = await db().select().from(emails).where(eq(emails.gmailMessageId, messageId));
+  if (!row) throw new NotFoundError("That email isn't in Orbit any more");
+  return row;
+}
+
+export async function emailDraft(messageId: string): Promise<EmailDraft> {
+  const email = await getEmail(messageId);
+  const [c] = await db()
+    .select()
+    .from(candidates)
+    .where(and(eq(candidates.gmailMessageId, messageId), eq(candidates.status, "pending")))
+    .orderBy(asc(sql`coalesce(${candidates.dueAt}, ${candidates.startAt})`))
+    .limit(1);
+  if (!c) return { title: email.subject.slice(0, 300) || "(no subject)", type: "task", date: "", time: "", endTime: "", areaId: null, priority: 2, fromSuggestion: false };
+  const when = at(c);
+  const local = when ? localParts(when) : null;
+  return {
+    title: c.title,
+    type: c.type,
+    date: local?.date ?? "",
+    time: c.allDay || !local ? "" : local.time,
+    endTime: c.endAt && !c.allDay ? localParts(c.endAt).time : "",
+    areaId: c.suggestedAreaId,
+    priority: 2,
+    fromSuggestion: true,
+  };
+}
+
+/**
+ * Creates an item from an email the user is reading (through the items service, so a dated
+ * one gets its calendar event and reminders). Suggestions waiting for the same email are
+ * marked approved, so they don't stay in Suggestions too.
+ */
+export async function addFromEmail(input: { messageId: string; fields: EmailItemInput }, ctx: ServiceContext): Promise<ItemView> {
+  const email = await getEmail(input.messageId);
+  const parsed = emailItemSchema.safeParse(input.fields);
+  if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the details");
+  const account = (await getConnection("gmail"))?.googleEmail ?? null;
+  const url = gmailThreadUrl(email.gmailThreadId, account);
+  const from = email.fromName && email.fromName !== email.fromEmail ? `${email.fromName} <${email.fromEmail}>` : email.fromEmail;
+  const item = await createItem(
+    { ...parsed.data, notes: `From email “${email.subject}” — ${from}`, links: [{ url, label: "Email" }] },
+    { now: ctx.now, source: "gmail" },
+  );
+  await db().update(items).set({ sourceRef: email.gmailMessageId }).where(eq(items.id, item.id));
+  await db()
+    .update(candidates)
+    .set({ status: "approved", itemId: item.id, resolvedAt: ctx.now })
+    .where(and(eq(candidates.gmailMessageId, email.gmailMessageId), eq(candidates.status, "pending")));
+  return getItem(item.id, ctx);
 }
 
 export async function rejectCandidate(id: string, ctx: Pick<ServiceContext, "now">) {

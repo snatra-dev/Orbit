@@ -1,14 +1,18 @@
 "use client";
 
-import { CalendarClock, ExternalLink, ImageIcon, Loader2, Mail, MailOpen, Paperclip, RefreshCw } from "lucide-react";
+import { CalendarClock, CalendarPlus, Check, ExternalLink, ImageIcon, Loader2, Mail, MailOpen, Paperclip, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
+import { useItemSheet } from "@/components/items/item-sheet";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { listOlderEmailsAction, openEmailAction, setEmailUnreadAction } from "@/server/actions/inbox";
+import { addFromEmailAction, emailDraftAction, listOlderEmailsAction, openEmailAction, setEmailUnreadAction } from "@/server/actions/inbox";
 import type { FullEmail, MailRow } from "@/server/services/gmail";
 import { Body, fmtSent } from "./full-email";
+import { ItemFields, type ItemFieldsValue } from "./item-fields";
+
+type AreaOption = { id: string; name: string };
 
 /** Same as EMAILS_PAGE on the server (a full page means there may be more). */
 const PAGE = 100;
@@ -57,13 +61,79 @@ function CantShow({ m }: { m: MailRow }) {
   );
 }
 
-function MailItem({ m, onUnread }: { m: MailRow; onUnread: (id: string, unread: boolean) => void }) {
+/**
+ * "Add to Orbit": the add form, filled in from the email (the date found in it, if any).
+ * Nothing is saved until Save; a dated item also goes to Google Calendar.
+ */
+function AddForm({
+  m,
+  initial,
+  fromSuggestion,
+  areas,
+  onDone,
+  onCancel,
+}: {
+  m: MailRow;
+  initial: ItemFieldsValue;
+  fromSuggestion: boolean;
+  areas: AreaOption[];
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const [form, setForm] = useState(initial);
+  const [saving, startSaving] = useTransition();
+  const sheet = useItemSheet();
+  const save = () =>
+    startSaving(async () => {
+      const res = await addFromEmailAction(m.messageId, { ...form, areaId: form.areaId || null });
+      if (!res.ok) return void toast.error(res.error);
+      toast.success(`Added “${res.data.title}”`, { action: { label: "Open", onClick: () => sheet.openById(res.data.id) } });
+      onDone();
+    });
+  const dated = form.date !== "";
+  return (
+    <div role="group" aria-label="Add to Orbit" className="space-y-3 border-t bg-muted/30 px-4 py-3">
+      <p className="text-xs text-muted-foreground">
+        {fromSuggestion ? "Filled in from the date Orbit found in this email. " : ""}
+        Change anything, then Save.
+      </p>
+      <ItemFields form={form} onChange={setForm} areas={areas} dateOptional />
+      <p className="text-xs text-muted-foreground">
+        {dated
+          ? "Saving adds it to Orbit and your Google Calendar, with reminders."
+          : form.type === "event"
+            ? "An event needs a date."
+            : "Without a date it's a task in Orbit only (nothing goes to Google Calendar)."}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={save} disabled={saving}>
+          {saving ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />} Save
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={saving}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function MailItem({ m, areas, onUnread }: { m: MailRow; areas: AreaOption[]; onUnread: (id: string, unread: boolean) => void }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState<FullEmail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, startLoading] = useTransition();
   const [busy, startBusy] = useTransition();
   const panelId = `mail-${m.messageId}`;
+  const [draft, setDraft] = useState<{ form: ItemFieldsValue; fromSuggestion: boolean } | null>(null);
+  const [added, setAdded] = useState(false);
+  const [drafting, startDrafting] = useTransition();
+  const startAdd = () =>
+    startDrafting(async () => {
+      const res = await emailDraftAction(m.messageId);
+      if (!res.ok) return void toast.error(res.error);
+      const { fromSuggestion, areaId, ...form } = res.data;
+      setDraft({ form: { ...form, areaId: areaId ?? "" }, fromSuggestion });
+    });
 
   const toggle = () => {
     const next = !open;
@@ -148,7 +218,29 @@ function MailItem({ m, onUnread }: { m: MailRow; onUnread: (id: string, unread: 
               <div className="max-h-[60vh] overflow-y-auto px-4 py-3 text-sm leading-relaxed break-words whitespace-pre-wrap">
                 {email.text ? <Body text={email.text} snippet="" /> : <span className="text-muted-foreground">This email has no text.</span>}
               </div>
+              {draft ? (
+                <AddForm
+                  m={m}
+                  initial={draft.form}
+                  fromSuggestion={draft.fromSuggestion}
+                  areas={areas}
+                  onDone={() => {
+                    setDraft(null);
+                    setAdded(true);
+                  }}
+                  onCancel={() => setDraft(null)}
+                />
+              ) : null}
               <div className="flex flex-wrap gap-2 border-t px-3 py-2">
+                {draft ? null : added ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 text-sm text-muted-foreground">
+                    <Check className="size-4" aria-hidden /> Added to Orbit
+                  </span>
+                ) : (
+                  <Button variant="secondary" size="sm" onClick={startAdd} disabled={drafting}>
+                    {drafting ? <Loader2 className="animate-spin" aria-hidden /> : <CalendarPlus aria-hidden />} Add to Orbit
+                  </Button>
+                )}
                 <Button variant="ghost" size="sm" onClick={markUnread} disabled={busy}>
                   <Mail /> Mark unread
                 </Button>
@@ -157,7 +249,7 @@ function MailItem({ m, onUnread }: { m: MailRow; onUnread: (id: string, unread: 
                     <ExternalLink /> Open in Gmail
                   </a>
                 </Button>
-                {m.hasSuggestion ? (
+                {m.hasSuggestion && !added && !draft ? (
                   <Button asChild variant="ghost" size="sm">
                     <Link href="/inbox">
                       <CalendarClock /> See the date found
@@ -182,12 +274,15 @@ export function MailList({
   hasMore: firstHasMore,
   canMarkRead,
   loadingOlder,
+  areas,
 }: {
   rows: MailRow[];
   hasMore: boolean;
   canMarkRead: boolean;
   /** Orbit is still fetching older mail in the background (a batch every 15 minutes). */
   loadingOlder: boolean;
+  /** For the Add to Orbit form. */
+  areas: AreaOption[];
 }) {
   const [rows, setRows] = useState(firstPage);
   const [hasMore, setHasMore] = useState(firstHasMore);
@@ -234,7 +329,7 @@ export function MailList({
       {shown.length ? (
         <ul className="space-y-2">
           {shown.map((m) => (
-            <MailItem key={m.messageId} m={m} onUnread={mark} />
+            <MailItem key={m.messageId} m={m} areas={areas} onUnread={mark} />
           ))}
         </ul>
       ) : (

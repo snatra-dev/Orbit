@@ -5,8 +5,10 @@ import { localParts } from "@/lib/time";
 import { schema } from "@/server/db";
 import { GoogleApiError, type GmailClient } from "@/server/integrations/google";
 import {
+  addFromEmail,
   approveCandidate,
   countPending,
+  emailDraft,
   listCandidates,
   mergeCandidate,
   rejectCandidate,
@@ -379,6 +381,37 @@ describe("All mail", () => {
     expect(list.find((e) => e.gmailMessageId === "h1")).toMatchObject({ unread: false, hasSuggestion: true, attachments: [], pictures: 0 });
     expect(list.find((e) => e.gmailMessageId === "q1")).toMatchObject({ unread: true, hasSuggestion: false });
     expect(await countUnreadEmails()).toBe(2);
+  });
+
+  it("Add to Orbit starts from the date found in the email, and clears its suggestion", async () => {
+    gmail.deliver(HACK);
+    await scanGmail(ctx);
+    const draft = await emailDraft("h1");
+    expect(draft).toMatchObject({ type: "task", date: "2026-11-30", time: "23:59", fromSuggestion: true });
+    const item = await addFromEmail({ messageId: "h1", fields: { ...draft, title: "HackBITS registration", priority: 1 } }, ctx);
+    expect(item).toMatchObject({ title: "HackBITS registration", type: "task", priority: 1, source: "gmail", sourceRef: "h1" });
+    expect(local(item.dueAt)).toBe("2026-11-30 23:59");
+    expect(item.links).toEqual([{ url: (await listEmails())[0]!.gmailUrl, label: "Email" }]);
+    expect(item.notes).toContain("HackBITS registrations open");
+    expect(await countPending()).toBe(0);
+    expect((await listEmails())[0]).toMatchObject({ hasSuggestion: false });
+  });
+
+  it("Add to Orbit works for an email without a date: an undated task, or an event once given a date", async () => {
+    gmail.deliver(POSTER);
+    await scanGmail(ctx);
+    const draft = await emailDraft("poster");
+    expect(draft).toMatchObject({ title: "Cultural night", type: "task", date: "", time: "", areaId: null, fromSuggestion: false });
+    const task = await addFromEmail({ messageId: "poster", fields: draft }, ctx);
+    expect(task).toMatchObject({ title: "Cultural night", dueAt: null, startAt: null, allDay: false });
+
+    await expect(addFromEmail({ messageId: "poster", fields: { ...draft, type: "event" } }, ctx)).rejects.toThrow(/event needs a date/);
+    const event = await addFromEmail(
+      { messageId: "poster", fields: { ...draft, type: "event", date: "2026-11-28", time: "19:00", endTime: "22:00" } },
+      ctx,
+    );
+    expect([local(event.startAt), local(event.endAt)]).toEqual(["2026-11-28 19:00", "2026-11-28 22:00"]);
+    await expect(emailDraft("nope")).rejects.toThrow(/isn't in Orbit/);
   });
 
   it("opening an email marks it read in Orbit and in Gmail; Mark unread puts it back", async () => {

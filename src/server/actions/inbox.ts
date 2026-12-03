@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import type { CandidateEditInput } from "@/lib/validation/candidates";
+import type { CandidateEditInput, EmailItemInput } from "@/lib/validation/candidates";
 import { requireUser } from "../auth";
 import { NotFoundError, UnauthorizedError, ValidationError } from "../errors";
 import { GoogleApiError, GoogleAuthRevokedError } from "../integrations/google";
@@ -37,6 +37,15 @@ export async function approveCandidateAction(id: string, edits?: CandidateEditIn
 
 export async function mergeCandidateAction(id: string, itemId: string) {
   return run(async (ctx) => summary(await candidates.mergeCandidate({ id, itemId }, ctx)));
+}
+
+/** All mail → "Add to Orbit": the prefilled form, then the save. */
+export async function emailDraftAction(messageId: string) {
+  return quiet(() => candidates.emailDraft(messageId));
+}
+
+export async function addFromEmailAction(messageId: string, fields: EmailItemInput) {
+  return run(async (ctx) => summary(await candidates.addFromEmail({ messageId, fields }, ctx)));
 }
 
 export async function rejectCandidateAction(id: string) {

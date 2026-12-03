@@ -94,7 +94,7 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
   }
 
   if (tab === "mail") {
-    const rows = await listEmails();
+    const [rows, areas] = await Promise.all([listEmails(), listAreas()]);
     return (
       <Page {...header}>
         <Tabs active="mail" pending={pending.length} unread={unread} />
@@ -103,6 +103,7 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
           hasMore={rows.length === EMAILS_PAGE}
           canMarkRead={canMarkRead(gmail)}
           loadingOlder={!gmail.gmailBackfillDone}
+          areas={areas.map((a) => ({ id: a.id, name: a.name }))}
         />
       </Page>
     );
