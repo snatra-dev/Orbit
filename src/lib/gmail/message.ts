@@ -157,6 +157,20 @@ export function summariseGmailMessage(message: GmailMessage): EmailSummary {
   };
 }
 
+/** The subject without "Fwd:" / "Re:" prefixes and quotes, for a Gmail `subject:` search. */
+export function searchableSubject(subject: string): string {
+  return subject.replace(/^\s*((fwd?|fw|re)\s*:\s*)+/i, "").replace(/"/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * A Gmail search for the email by subject, for an email whose id isn't from this mailbox
+ * (suggestions found in a previously connected Gmail, e.g. forwarded copies).
+ */
+export function gmailSearchUrl(subject: string, accountEmail?: string | null): string {
+  const who = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";
+  return `https://mail.google.com/mail/${who}#search/${encodeURIComponent(`subject:"${searchableSubject(subject)}"`)}`;
+}
+
 /** Opens the thread in Gmail for the given account. */
 export function gmailThreadUrl(threadId: string, accountEmail?: string | null): string {
   const who = accountEmail ? `?authuser=${encodeURIComponent(accountEmail)}` : "";

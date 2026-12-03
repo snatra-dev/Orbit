@@ -95,8 +95,11 @@ class FakeGmail implements GmailClient {
     // Honour Gmail's after:/before: (unix seconds), as the back-fill relies on them; newest first.
     const after = Number(/after:(\d+)/.exec(query)?.[1] ?? -Infinity);
     const before = Number(/before:(\d+)/.exec(query)?.[1] ?? Infinity);
+    const subject = /subject:"([^"]*)"/.exec(query)?.[1]?.toLowerCase();
+    const subjectOf = (m: GmailMessage) => m.payload?.headers?.find((h) => h.name === "Subject")?.value.toLowerCase() ?? "";
     return [...this.box.values()]
       .filter((m) => Number(m.internalDate) / 1000 > after && Number(m.internalDate) / 1000 < before)
+      .filter((m) => !subject || subjectOf(m).includes(subject))
       .sort((a, b) => Number(b.internalDate) - Number(a.internalDate))
       .map((m) => ({ id: m.id, threadId: m.threadId }));
   }
@@ -322,12 +325,29 @@ describe("Show full email", () => {
     expect(email.date).toBe(new Date(now.getTime() - 3_600_000).toISOString());
   });
 
+  it("a suggestion from a previously connected Gmail links to a search, and finds its email in this mailbox", async () => {
+    // Found in the old (personal) mailbox: a forwarded copy with its own id, not in All mail.
+    gmail.deliver({ ...REPLY, id: "old1", threadId: "t-old1" });
+    await scanGmail(ctx);
+    await testDb.db.delete(schema.emails);
+    gmail.box.delete("old1");
+    // The original, in the mailbox connected now.
+    gmail.deliver({ ...REPLY, id: "bits1", threadId: "t-bits1" });
+    const [c] = await listCandidates();
+    expect(c!.gmailUrl).toBe(`https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent('subject:"Lab viva"')}`);
+
+    const email = await getCandidateEmail(c!.id);
+    expect(email.text).toContain("Bring your record.");
+    const [after] = await listCandidates();
+    expect(after).toMatchObject({ gmailMessageId: "bits1", gmailThreadId: "t-bits1" });
+  });
+
   it("explains when the email is gone, Gmail is disconnected or the suggestion doesn't exist", async () => {
     gmail.deliver(REPLY);
     await scanGmail(ctx);
     const [c] = await listCandidates();
     gmail.box.delete("r1");
-    await expect(getCandidateEmail(c!.id)).rejects.toThrow(/no longer in your Gmail/);
+    await expect(getCandidateEmail(c!.id)).rejects.toThrow(/couldn't find this email/);
     await testDb.db.delete(schema.googleConnections);
     await expect(getCandidateEmail(c!.id)).rejects.toThrow(/isn't connected/);
     await expect(getCandidateEmail("00000000-0000-0000-0000-000000000000")).rejects.toThrow(/no longer exists/);

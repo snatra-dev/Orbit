@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { dedupeKey, findLikelyDuplicate } from "@/lib/extract/duplicates";
 import type { ExtractedCandidate } from "@/lib/extract/types";
-import { gmailThreadUrl, type ParsedEmail } from "@/lib/gmail/message";
+import { gmailSearchUrl, gmailThreadUrl, type ParsedEmail } from "@/lib/gmail/message";
 import { localParts } from "@/lib/time";
 import { candidateEditSchema, emailItemSchema, type CandidateEditInput, type EmailItemInput } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
@@ -113,7 +113,7 @@ export async function listCandidates(status: CandidateRow["status"] = "pending",
         .from(items)
         .where(inArray(items.id, itemIds))
     : [];
-  const account = (await getConnection("gmail"))?.googleEmail ?? null;
+  const urls = await candidateUrls(rows);
 
   return rows.map((r) => {
     const dup = itemRows.find((i) => i.id === r.duplicateOfItemId && !i.deletedAt);
@@ -121,7 +121,7 @@ export async function listCandidates(status: CandidateRow["status"] = "pending",
       ...r,
       suggestedArea: areaRows.find((a) => a.id === r.suggestedAreaId) ?? null,
       duplicateOf: dup ? { id: dup.id, title: dup.title, dueAt: dup.dueAt, startAt: dup.startAt, allDay: dup.allDay } : null,
-      gmailUrl: gmailThreadUrl(r.gmailThreadId, account),
+      gmailUrl: urls.get(r.id)!,
     };
   });
 }
@@ -141,9 +141,32 @@ async function getPending(id: string): Promise<CandidateRow> {
   return row;
 }
 
+/**
+ * "Open in Gmail" for each suggestion. Every email the current mailbox's scan reads is in
+ * `emails`, so a suggestion whose email isn't there came from a previously connected Gmail
+ * (or is older than the keep window): its thread id may not exist in this mailbox, so the
+ * link searches for the subject instead of opening the thread.
+ */
+async function candidateUrls(rows: Pick<CandidateRow, "id" | "gmailMessageId" | "gmailThreadId" | "emailSubject">[]): Promise<Map<string, string>> {
+  const account = (await getConnection("gmail"))?.googleEmail ?? null;
+  const known = rows.length
+    ? new Set(
+        (
+          await db()
+            .select({ id: emails.gmailMessageId })
+            .from(emails)
+            .where(inArray(emails.gmailMessageId, rows.map((r) => r.gmailMessageId)))
+        ).map((e) => e.id),
+      )
+    : new Set<string>();
+  return new Map(
+    rows.map((r) => [r.id, known.has(r.gmailMessageId) ? gmailThreadUrl(r.gmailThreadId, account) : gmailSearchUrl(r.emailSubject, account)]),
+  );
+}
+
 /** Notes and link that keep the item traceable to its email. */
-function provenance(c: CandidateRow, account: string | null) {
-  const url = gmailThreadUrl(c.gmailThreadId, account);
+async function provenance(c: CandidateRow) {
+  const url = (await candidateUrls([c])).get(c.id)!;
   return {
     url,
     notes: `From email “${c.emailSubject}” — ${c.emailFrom}\n\n> ${c.snippet.replace(/\n/g, " ")}`,
@@ -182,8 +205,7 @@ export async function approveCandidate(
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the details");
     fields = parsed.data;
   }
-  const account = (await getConnection("gmail"))?.googleEmail ?? null;
-  const { url, notes } = provenance(c, account);
+  const { url, notes } = await provenance(c);
   const item = await createItem(
     { ...fields, notes, links: [{ url, label: "Email" }] },
     { now: ctx.now, source: "gmail" },
@@ -200,8 +222,7 @@ export async function approveCandidate(
 export async function mergeCandidate(input: { id: string; itemId: string }, ctx: ServiceContext): Promise<ItemView> {
   const c = await getPending(input.id);
   const target = await getItem(input.itemId, ctx);
-  const account = (await getConnection("gmail"))?.googleEmail ?? null;
-  const { url, notes } = provenance(c, account);
+  const { url, notes } = await provenance(c);
   const hasDate = Boolean(target.dueAt ?? target.startAt);
   const sameType = target.type === c.type;
   const updated = await updateItem(

@@ -2,7 +2,7 @@ import "server-only";
 import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
-import { gmailThreadUrl, parseGmailMessage, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { gmailThreadUrl, parseGmailMessage, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
@@ -296,7 +296,7 @@ async function fetchFullEmail(messageId: string): Promise<FullEmail> {
     message = await gmailClient().getMessage(messageId);
   } catch (error) {
     if (error instanceof GoogleApiError && error.status === 404) {
-      throw new NotFoundError("This email is no longer in your Gmail — it may have been deleted.");
+      throw new NotFoundError("Orbit couldn't find this email in your Gmail. Use Open in Gmail to search for it.");
     }
     throw error;
   }
@@ -311,12 +311,44 @@ async function fetchFullEmail(messageId: string): Promise<FullEmail> {
  */
 export async function getCandidateEmail(candidateId: string): Promise<FullEmail> {
   const [row] = await db()
-    .select({ messageId: schema.candidates.gmailMessageId })
+    .select({ messageId: schema.candidates.gmailMessageId, subject: schema.candidates.emailSubject, date: schema.candidates.emailDate })
     .from(schema.candidates)
     .where(eq(schema.candidates.id, candidateId))
     .limit(1);
   if (!row) throw new NotFoundError("That suggestion no longer exists.");
-  return fetchFullEmail(row.messageId);
+  try {
+    return await fetchFullEmail(row.messageId);
+  } catch (error) {
+    if (!(error instanceof NotFoundError)) throw error;
+    // Found in a previously connected Gmail (e.g. a forwarded copy): look for the same
+    // email in this mailbox and remember it, so the link and this view work from now on.
+    const found = await findBySubject(row.subject, row.date);
+    if (!found) throw error;
+    await db()
+      .update(schema.candidates)
+      .set({ gmailMessageId: found.id, gmailThreadId: found.threadId })
+      .where(eq(schema.candidates.gmailMessageId, row.messageId));
+    const email = parseGmailMessage(found, { keepQuoted: true });
+    return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+  }
+}
+
+/** The email in this mailbox with the same subject, sent within two days of `date`. */
+async function findBySubject(subject: string, date: Date): Promise<GmailMessage | null> {
+  const wanted = searchableSubject(subject).toLowerCase();
+  if (!wanted) return null;
+  const secs = (ms: number) => Math.floor(ms / 1000);
+  const day = 86_400_000;
+  const refs = await gmailClient().listMessages(
+    `subject:"${searchableSubject(subject)}" after:${secs(date.getTime() - 2 * day)} before:${secs(date.getTime() + 2 * day)}`,
+    5,
+  );
+  for (const ref of refs) {
+    const message = await gmailClient().getMessage(ref.id);
+    const header = message.payload?.headers?.find((h) => h.name.toLowerCase() === "subject")?.value ?? "";
+    if (searchableSubject(header).toLowerCase() === wanted) return message;
+  }
+  return null;
 }
 
 /** Can Orbit change read/unread in Gmail? Connections made before 2026-12-03 only read. */
