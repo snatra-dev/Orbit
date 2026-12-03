@@ -1,15 +1,15 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { dedupeKey, findLikelyDuplicate } from "@/lib/extract/duplicates";
 import type { ExtractedCandidate } from "@/lib/extract/types";
-import { orbitGmailLink, type ParsedEmail } from "@/lib/gmail/message";
-import { env } from "@/lib/env";
+import { gmailSearchUrl, gmailThreadUrl, searchableSubject, type ParsedEmail } from "@/lib/gmail/message";
 import { localParts } from "@/lib/time";
 import { candidateEditSchema, emailItemSchema, type CandidateEditInput, type EmailItemInput } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
 import type { ServiceContext } from "./context";
+import { getConnection } from "./google";
 import { createItem, getItem, listItems, updateItem, type ItemView } from "./items";
 
 /**
@@ -113,13 +113,15 @@ export async function listCandidates(status: CandidateRow["status"] = "pending",
         .from(items)
         .where(inArray(items.id, itemIds))
     : [];
+  const urls = await candidateUrls(rows);
+
   return rows.map((r) => {
     const dup = itemRows.find((i) => i.id === r.duplicateOfItemId && !i.deletedAt);
     return {
       ...r,
       suggestedArea: areaRows.find((a) => a.id === r.suggestedAreaId) ?? null,
       duplicateOf: dup ? { id: dup.id, title: dup.title, dueAt: dup.dueAt, startAt: dup.startAt, allDay: dup.allDay } : null,
-      gmailUrl: suggestionLink(r.id),
+      gmailUrl: urls.get(r.id)!,
     };
   });
 }
@@ -139,12 +141,53 @@ async function getPending(id: string): Promise<CandidateRow> {
   return row;
 }
 
-/** "Open in Gmail" for a suggestion (resolved when tapped, see `gmailWebUrl`). */
-const suggestionLink = (id: string) => orbitGmailLink(env().BETTER_AUTH_URL, { suggestion: id });
+/**
+ * "Open in Gmail" for each suggestion: the same direct thread link All mail uses.
+ * A suggestion found in a previously connected Gmail (e.g. a forwarded copy in the personal
+ * mailbox) has ids this mailbox doesn't know, so it's matched to the same email in All mail
+ * (same subject, sent within two days) and re-pointed to it for good. One with no match
+ * (older than All mail) links to a Gmail search for its subject.
+ */
+async function candidateUrls(
+  rows: Pick<CandidateRow, "id" | "gmailMessageId" | "gmailThreadId" | "emailSubject" | "emailDate">[],
+): Promise<Map<string, string>> {
+  const account = (await getConnection("gmail"))?.googleEmail ?? null;
+  if (rows.length === 0) return new Map();
+  const known = new Set(
+    (await db().select({ id: emails.gmailMessageId }).from(emails).where(inArray(emails.gmailMessageId, rows.map((r) => r.gmailMessageId)))).map(
+      (e) => e.id,
+    ),
+  );
+  const urls = new Map<string, string>();
+  const unknown = rows.filter((r) => !known.has(r.gmailMessageId));
+  for (const r of rows) if (known.has(r.gmailMessageId)) urls.set(r.id, gmailThreadUrl(r.gmailThreadId, account));
+  if (unknown.length) {
+    const day = 86_400_000;
+    const times = unknown.map((r) => r.emailDate.getTime());
+    const nearby = await db()
+      .select({ messageId: emails.gmailMessageId, threadId: emails.gmailThreadId, subject: emails.subject, sentAt: emails.sentAt })
+      .from(emails)
+      .where(and(gte(emails.sentAt, new Date(Math.min(...times) - 2 * day)), lte(emails.sentAt, new Date(Math.max(...times) + 2 * day))));
+    const key = (subject: string) => searchableSubject(subject).toLowerCase();
+    for (const r of unknown) {
+      const match = nearby.find((e) => key(e.subject) === key(r.emailSubject) && Math.abs(e.sentAt.getTime() - r.emailDate.getTime()) <= 2 * day);
+      if (!match) {
+        urls.set(r.id, gmailSearchUrl(r.emailSubject, account));
+        continue;
+      }
+      await db()
+        .update(candidates)
+        .set({ gmailMessageId: match.messageId, gmailThreadId: match.threadId })
+        .where(eq(candidates.gmailMessageId, r.gmailMessageId));
+      urls.set(r.id, gmailThreadUrl(match.threadId, account));
+    }
+  }
+  return urls;
+}
 
 /** Notes and link that keep the item traceable to its email. */
-function provenance(c: CandidateRow) {
-  const url = suggestionLink(c.id);
+async function provenance(c: CandidateRow) {
+  const url = (await candidateUrls([c])).get(c.id)!;
   return {
     url,
     notes: `From email “${c.emailSubject}” — ${c.emailFrom}\n\n> ${c.snippet.replace(/\n/g, " ")}`,
@@ -183,7 +226,7 @@ export async function approveCandidate(
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the details");
     fields = parsed.data;
   }
-  const { url, notes } = provenance(c);
+  const { url, notes } = await provenance(c);
   const item = await createItem(
     { ...fields, notes, links: [{ url, label: "Email" }] },
     { now: ctx.now, source: "gmail" },
@@ -200,7 +243,7 @@ export async function approveCandidate(
 export async function mergeCandidate(input: { id: string; itemId: string }, ctx: ServiceContext): Promise<ItemView> {
   const c = await getPending(input.id);
   const target = await getItem(input.itemId, ctx);
-  const { url, notes } = provenance(c);
+  const { url, notes } = await provenance(c);
   const hasDate = Boolean(target.dueAt ?? target.startAt);
   const sameType = target.type === c.type;
   const updated = await updateItem(
@@ -261,7 +304,8 @@ export async function addFromEmail(input: { messageId: string; fields: EmailItem
   const email = await getEmail(input.messageId);
   const parsed = emailItemSchema.safeParse(input.fields);
   if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the details");
-  const url = orbitGmailLink(env().BETTER_AUTH_URL, { message: email.gmailMessageId });
+  const account = (await getConnection("gmail"))?.googleEmail ?? null;
+  const url = gmailThreadUrl(email.gmailThreadId, account);
   const from = email.fromName && email.fromName !== email.fromEmail ? `${email.fromName} <${email.fromEmail}>` : email.fromEmail;
   const item = await createItem(
     { ...parsed.data, notes: `From email “${email.subject}” — ${from}`, links: [{ url, label: "Email" }] },

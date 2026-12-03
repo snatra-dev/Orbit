@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dedupeKey, findLikelyDuplicate, isLikelyDuplicate, titleSimilarity } from "@/lib/extract/duplicates";
 import { GMAIL_SCAN_QUERY, isCampusSender, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { cleanSubject, extractHeuristic, suggestArea } from "@/lib/extract/heuristic";
-import { gmailMessageIdUrl, gmailSubjectUrl, orbitGmailLink, htmlToText, parseGmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { gmailThreadUrl, htmlToText, parseGmailMessage, type ParsedEmail } from "@/lib/gmail/message";
 import { localParts } from "@/lib/time";
 
 // Friday 20 Nov 2026, 10:00 IST.
@@ -154,11 +154,7 @@ describe("Gmail message parsing", () => {
 
   it("converts HTML lists and entities, and links to the thread", () => {
     expect(htmlToText("<ul><li>One</li><li>Two &amp; three</li></ul>")).toBe("• One\n• Two & three");
-    expect(gmailMessageIdUrl("<CAB12+x@mail.gmail.com>", "me@gmail.com")).toBe(
-      "https://mail.google.com/mail/?authuser=me%40gmail.com#search/rfc822msgid%3ACAB12%2Bx%40mail.gmail.com",
-    );
-    expect(gmailSubjectUrl('Fwd: "Quiz" 2', null)).toBe(`https://mail.google.com/mail/#search/${encodeURIComponent('subject:"Quiz 2"')}`);
-    expect(orbitGmailLink("https://o.example/", { suggestion: "abc" })).toBe("https://o.example/api/gmail/open?s=abc");
+    expect(gmailThreadUrl("t1", "me@gmail.com")).toBe("https://mail.google.com/mail/?authuser=me%40gmail.com#all/t1");
   });
 });
 

@@ -16,7 +16,7 @@ test("Review inbox: approve, edit then approve, dismiss with undo", async ({ pag
   await expect(quiz).toContainText("Academics");
   await expect(quiz).toContainText("“Quiz 2 will be held next week at 5:30 PM in F102.”");
   await expect(quiz).toContainText("Prof X");
-  await expect(quiz.getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", /\/api\/gmail\/open\?s=[0-9a-f-]{36}$/);
+  await expect(quiz.getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", /mail\.google\.com\/mail\/\?authuser=e2e\.inbox%40example\.com#all\/thread-e2e/);
 
   // Approve as-is: it becomes a real item.
   await quiz.getByRole("button", { name: "Approve" }).click();

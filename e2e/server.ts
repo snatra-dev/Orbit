@@ -165,6 +165,15 @@ async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
         preview: "Feedback by Friday",
         unread: false,
       },
+      {
+        ...mail,
+        gmailMessageId: `m-quiz-${project}`,
+        subject: "DBMS Quiz 2",
+        fromName: "Prof X",
+        sentAt: new Date(Date.now() - 7_200_000),
+        preview: "Quiz 2 will be held next week",
+        unread: false,
+      },
     ]);
   }
 }

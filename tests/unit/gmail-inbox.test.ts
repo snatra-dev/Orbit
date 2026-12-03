@@ -21,7 +21,6 @@ import {
   countUnreadEmails,
   EMAIL_KEEP_DAYS,
   getCandidateEmail,
-  gmailWebUrl,
   listEmails,
   openEmail,
   setEmailUnread,
@@ -61,7 +60,6 @@ function message(id: string, subject: string, body: string, from = "Prof <prof@p
       headers: [
         { name: "Subject", value: subject },
         { name: "From", value: from },
-        { name: "Message-ID", value: `<${id}@mail.example>` },
       ],
       body: { data: b64(body) },
     },
@@ -177,11 +175,7 @@ describe("Gmail scan", () => {
     const quiz = inbox.find((c) => c.title === "DBMS Quiz 2")!;
     expect(quiz).toMatchObject({ type: "event", extractor: "heuristic", emailFrom: "Prof <prof@pilani.bits-pilani.ac.in>" });
     expect(quiz.suggestedArea?.slug).toBe("academics");
-    expect(quiz.gmailUrl).toBe(`http://localhost:3000/api/gmail/open?s=${quiz.id}`);
-    // Tapping it opens exactly that email: a Gmail search for its Message-ID.
-    expect(await gmailWebUrl({ suggestion: quiz.id })).toBe(
-      `https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent("rfc822msgid:q1@mail.example")}`,
-    );
+    expect(quiz.gmailUrl).toBe("https://mail.google.com/mail/?authuser=me%40gmail.com#all/t-q1");
     expect(local(quiz.startAt)).toBe("2026-11-27 17:30");
   });
 
@@ -340,13 +334,25 @@ describe("Show full email", () => {
     // The original, in the mailbox connected now.
     gmail.deliver({ ...REPLY, id: "bits1", threadId: "t-bits1" });
     const [c] = await listCandidates();
-    // Open in Gmail finds the original here too.
-    expect(await gmailWebUrl({ suggestion: c!.id })).toBe(
-      `https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent("rfc822msgid:r1@mail.example")}`,
-    );
+    expect(c!.gmailUrl).toBe(`https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent('subject:"Lab viva"')}`);
 
     const email = await getCandidateEmail(c!.id);
     expect(email.text).toContain("Bring your record.");
+    const [after] = await listCandidates();
+    expect(after).toMatchObject({ gmailMessageId: "bits1", gmailThreadId: "t-bits1" });
+  });
+
+  it("a suggestion from a previously connected Gmail gets the direct link of the same email in All mail", async () => {
+    gmail.deliver({ ...REPLY, id: "old1", threadId: "t-old1" });
+    await scanGmail(ctx);
+    await testDb.db.delete(schema.emails);
+    gmail.box.delete("old1");
+    // The new mailbox's scan reads the original; it isn't suggested twice.
+    gmail.deliver({ ...REPLY, id: "bits1", threadId: "t-bits1" });
+    await scanGmail(ctx);
+    const list = await listCandidates();
+    expect(list).toHaveLength(1);
+    expect(list[0]!.gmailUrl).toBe("https://mail.google.com/mail/?authuser=me%40gmail.com#all/t-bits1");
     const [after] = await listCandidates();
     expect(after).toMatchObject({ gmailMessageId: "bits1", gmailThreadId: "t-bits1" });
   });
@@ -357,13 +363,9 @@ describe("Show full email", () => {
     const [c] = await listCandidates();
     gmail.box.delete("r1");
     await expect(getCandidateEmail(c!.id)).rejects.toThrow(/couldn't find this email/);
-    // Open in Gmail still goes somewhere useful: a search for the subject.
-    expect(await gmailWebUrl({ suggestion: c!.id })).toBe(
-      `https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent('subject:"Lab viva"')}`,
-    );
-    await expect(getCandidateEmail("00000000-0000-0000-0000-000000000000")).rejects.toThrow(/no longer exists/);
     await testDb.db.delete(schema.googleConnections);
     await expect(getCandidateEmail(c!.id)).rejects.toThrow(/isn't connected/);
+    await expect(getCandidateEmail("00000000-0000-0000-0000-000000000000")).rejects.toThrow(/no longer exists/);
   });
 });
 
@@ -380,7 +382,6 @@ describe("All mail", () => {
       headers: [
         { name: "Subject", value: "Cultural night" },
         { name: "From", value: '"Cultural Society" <cult@pilani.bits-pilani.ac.in>' },
-        { name: "Message-Id", value: "<poster.1@pilani.bits-pilani.ac.in>" },
       ],
       parts: [
         { mimeType: "text/html", body: { data: b64('<p>Join us!</p><img src="cid:poster1"><img src="https://x.example/track.gif" width="1" height="1">') } },
@@ -410,19 +411,11 @@ describe("All mail", () => {
       pictures: 1,
       mostlyPicture: true,
       attachments: [{ name: "Schedule.pdf", type: "application/pdf" }],
-      gmailUrl: "http://localhost:3000/api/gmail/open?m=poster",
+      gmailUrl: "https://mail.google.com/mail/?authuser=me%40gmail.com#all/t-poster",
     });
     expect(list.find((e) => e.gmailMessageId === "h1")).toMatchObject({ unread: false, hasSuggestion: true, attachments: [], pictures: 0 });
     expect(list.find((e) => e.gmailMessageId === "q1")).toMatchObject({ unread: true, hasSuggestion: false });
     expect(await countUnreadEmails()).toBe(2);
-    expect(await gmailWebUrl({ message: "poster" })).toBe(
-      `https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent("rfc822msgid:poster.1@pilani.bits-pilani.ac.in")}`,
-    );
-    // Gone from Gmail: a subject search instead.
-    gmail.box.delete("poster");
-    expect(await gmailWebUrl({ message: "poster" })).toBe(
-      `https://mail.google.com/mail/?authuser=me%40gmail.com#search/${encodeURIComponent('subject:"Cultural night"')}`,
-    );
   });
 
   it("Add to Orbit starts from the date found in the email, and clears its suggestion", async () => {
