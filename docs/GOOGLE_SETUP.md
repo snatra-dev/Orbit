@@ -235,13 +235,35 @@ count in the sidebar, within a minute.
 Settings → Gmail → **Which mail to read**:
 - **Only read → From domain → `bits-pilani.ac.in`** focuses on college and club mail.
 - **Ignore → Contains words → `newsletter`** (or a sender) skips noise.
-- Gmail's Promotions, Social and Forums tabs are always skipped.
+- Gmail's Promotions, Social and Forums tabs are skipped, except mail from bits-pilani.ac.in
+  (Gmail files Nalanda and exam notices under Forums).
 
 ### What Orbit keeps
 
 For each date it finds: the subject, the sender, the email's date, the single sentence the date
 came from, and a link to the thread. It doesn't store the rest of the email. Nothing goes into
 your tracker or calendar until you press **Approve** (or **Merge**) in the Review inbox.
+
+### Reading college Gmail directly (no forwarding)
+
+A Personal-mode project only accepts the account that made it. Connecting the college account
+through the personal project fails with **Error 403: client_user_mismatch**. To read the
+college mailbox itself, make one more Personal-mode project **signed in as the college
+account**, used only for Gmail (Calendar stays on the personal project):
+
+1. Incognito window, signed in with the **college** account only.
+2. <https://console.cloud.google.com/auth/overview/personal> → accept the terms → **Create a
+   new project** (name it `orbit-gmail`) → **Web application**, name `Orbit Gmail`.
+3. **Authorised redirect URIs:** `https://<your Vercel address>/api/google/callback` (and
+   `http://localhost:3000/api/google/callback` for local use). Copy the Client ID and secret.
+4. <https://console.cloud.google.com/apis/library> (project picker = `orbit-gmail`) → **Gmail
+   API** → **Enable**.
+5. Vercel → project → Settings → Environment Variables: add `GOOGLE_GMAIL_CLIENT_ID` and
+   `GOOGLE_GMAIL_CLIENT_SECRET` → redeploy. (Locally: same names in `.env.local`.)
+6. Orbit → Settings → Gmail → **Disconnect** → **Connect Gmail** → college account → Allow.
+
+If Google then says **admin_policy_enforced** / "admin needs to review", the college blocks
+outside apps from Gmail: delete the two variables, redeploy and reconnect the personal Gmail.
 
 ## The 7-day problem, explained
 

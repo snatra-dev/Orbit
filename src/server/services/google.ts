@@ -39,20 +39,27 @@ export function isGoogleConfigured(): boolean {
   return Boolean(e.GOOGLE_INTEGRATION_CLIENT_ID && e.GOOGLE_INTEGRATION_CLIENT_SECRET && e.ENCRYPTION_KEY);
 }
 
-function config() {
+/** Gmail has its own Personal-mode client when its mailbox belongs to a different account. */
+export function hasSeparateGmailClient(): boolean {
+  const e = env();
+  return Boolean(e.GOOGLE_GMAIL_CLIENT_ID && e.GOOGLE_GMAIL_CLIENT_SECRET);
+}
+
+function config(purpose: GooglePurpose = "calendar") {
   const e = env();
   if (!e.GOOGLE_INTEGRATION_CLIENT_ID || !e.GOOGLE_INTEGRATION_CLIENT_SECRET || !e.ENCRYPTION_KEY) {
     throw new ValidationError(GOOGLE_NOT_CONFIGURED);
   }
+  const ownGmail = purpose === "gmail" && hasSeparateGmailClient();
   return {
-    clientId: e.GOOGLE_INTEGRATION_CLIENT_ID,
-    clientSecret: e.GOOGLE_INTEGRATION_CLIENT_SECRET,
+    clientId: ownGmail ? e.GOOGLE_GMAIL_CLIENT_ID! : e.GOOGLE_INTEGRATION_CLIENT_ID,
+    clientSecret: ownGmail ? e.GOOGLE_GMAIL_CLIENT_SECRET! : e.GOOGLE_INTEGRATION_CLIENT_SECRET,
     encryptionKey: e.ENCRYPTION_KEY,
   };
 }
 
-export function oauthClient(): OAuthClient {
-  const { clientId, clientSecret } = config();
+export function oauthClient(purpose: GooglePurpose = "calendar"): OAuthClient {
+  const { clientId, clientSecret } = config(purpose);
   return { clientId, clientSecret, redirectUri: `${env().BETTER_AUTH_URL.replace(/\/$/, "")}/api/google/callback` };
 }
 
@@ -136,7 +143,7 @@ export async function disconnect(purpose: GooglePurpose): Promise<void> {
   const row = await getConnection(purpose);
   if (!row) return;
   try {
-    await revokeToken(decryptSecret(row.refreshTokenEnc, config().encryptionKey));
+    await revokeToken(decryptSecret(row.refreshTokenEnc, config(purpose).encryptionKey));
   } catch {
     // Key changed or Google unreachable: removing it here is what matters.
   }
@@ -156,7 +163,7 @@ export async function accessToken(purpose: GooglePurpose): Promise<string> {
   if (cached && cached.expiresAt - 60_000 > Date.now()) return cached.token;
   const row = await getConnection(purpose);
   if (!row || row.status !== "ok") throw new GoogleAuthRevokedError("Google isn't connected");
-  const { clientId, clientSecret, encryptionKey } = config();
+  const { clientId, clientSecret, encryptionKey } = config(purpose);
   let refreshToken: string;
   try {
     refreshToken = decryptSecret(row.refreshTokenEnc, encryptionKey);

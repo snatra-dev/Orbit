@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { limitRequest } from "@/lib/rate-limit";
 import { getUser } from "@/server/auth";
 import { buildAuthUrl, CALENDAR_SCOPES, GMAIL_SCOPES, OAUTH_COOKIE } from "@/server/integrations/google";
-import { getConnection, isGoogleConfigured, oauthClient } from "@/server/services/google";
+import { getConnection, hasSeparateGmailClient, isGoogleConfigured, oauthClient } from "@/server/services/google";
 
 /**
  * Starts the Google Calendar (default) or Gmail (`?purpose=gmail`) connect flow, separate
@@ -26,8 +26,11 @@ export async function GET(request: NextRequest) {
   const state = randomBytes(24).toString("base64url");
   const verifier = randomBytes(48).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
-  // Gmail usually uses the same account as Calendar: suggest it.
-  const existing = (await getConnection(purpose)) ?? (await getConnection("calendar"));
+  // Gmail usually uses the same account as Calendar: suggest it — unless Gmail has its own
+  // client, which only accepts the (different) account that owns it.
+  const existing =
+    (await getConnection(purpose)) ??
+    (purpose === "gmail" && hasSeparateGmailClient() ? null : await getConnection("calendar"));
 
   (await cookies()).set(OAUTH_COOKIE, JSON.stringify({ state, verifier, purpose }), {
     httpOnly: true,
@@ -38,7 +41,7 @@ export async function GET(request: NextRequest) {
   });
 
   return NextResponse.redirect(
-    buildAuthUrl(oauthClient(), {
+    buildAuthUrl(oauthClient(purpose), {
       scopes: purpose === "gmail" ? GMAIL_SCOPES : CALENDAR_SCOPES,
       state,
       codeChallenge: challenge,

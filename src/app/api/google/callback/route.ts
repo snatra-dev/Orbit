@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
   purpose = saved.purpose === "gmail" ? "gmail" : "calendar";
 
   try {
-    const grant = await exchangeCode(oauthClient(), code, saved.verifier);
+    const grant = await exchangeCode(oauthClient(purpose), code, saved.verifier);
     // Google's consent screen lets people untick individual permissions.
     const wanted = purpose === "gmail" ? GMAIL_SCOPES : CALENDAR_SCOPES;
     const missing = wanted.filter((s) => s.startsWith("https://") && !grant.scopes.includes(s));

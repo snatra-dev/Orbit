@@ -25,6 +25,13 @@ export const envSchema = z.object({
    */
   GOOGLE_INTEGRATION_CLIENT_ID: optional(z.string()),
   GOOGLE_INTEGRATION_CLIENT_SECRET: optional(z.string()),
+  /**
+   * Optional: a second Personal-mode project, owned by the account whose Gmail Orbit reads
+   * (e.g. the college account). Personal-mode clients only accept the account that made them,
+   * so a different Gmail account needs its own. Without these, Gmail uses the integration client.
+   */
+  GOOGLE_GMAIL_CLIENT_ID: optional(z.string()),
+  GOOGLE_GMAIL_CLIENT_SECRET: optional(z.string()),
   /** 32 random bytes, base64. Encrypts stored Google refresh tokens. */
   ENCRYPTION_KEY: optional(
     z.string().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 random bytes, base64-encoded"),

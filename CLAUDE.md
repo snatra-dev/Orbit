@@ -178,6 +178,7 @@ Standalone scripts that import server code (like the seed) run with `tsx --condi
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 1 | Sign-in (and integrations from Phase 4) |
 | `ALLOWED_EMAILS` | 1 | Comma-separated allowlist |
 | `GOOGLE_INTEGRATION_CLIENT_ID`, `GOOGLE_INTEGRATION_CLIENT_SECRET` | 4 | Optional. Personal-mode client for Calendar/Gmail (docs/GOOGLE_SETUP.md) |
+| `GOOGLE_GMAIL_CLIENT_ID`, `GOOGLE_GMAIL_CLIENT_SECRET` | 8b | Optional. A Personal-mode client owned by a *different* account whose Gmail Orbit reads (the college one); Personal-mode clients reject other accounts (`client_user_mismatch`). Unset ⇒ Gmail uses the integration client. `oauthClient(purpose)` / `config(purpose)` in `services/google.ts` pick it |
 | `ENCRYPTION_KEY` | 4 | Optional until Google is connected. 32-byte base64 key for refresh tokens; never change it afterwards |
 | `CRON_SECRET` | 5 | Optional until scheduling. Shared secret for `/api/cron/tick` (`Authorization: Bearer …`; Vercel cron sends it automatically) |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | 5 | Optional. Web push (`npx web-push generate-vapid-keys`); the public key reaches the browser as a prop from Settings, not via `process.env` in client code |
