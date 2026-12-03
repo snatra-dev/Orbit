@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { after, NextResponse, type NextRequest } from "next/server";
 import { getUser } from "@/server/auth";
 import { CALENDAR_SCOPES, exchangeCode, GMAIL_SCOPES, GoogleApiError, OAUTH_COOKIE } from "@/server/integrations/google";
-import { ensureCalendar, syncDirty } from "@/server/services/calendar-sync";
+import { ensureCalendar, relinkCalendarEvents, syncDirty } from "@/server/services/calendar-sync";
 import { resetGmailCursor, scanGmail } from "@/server/services/gmail";
 import { oauthClient, saveConnection } from "@/server/services/google";
 
@@ -68,7 +68,11 @@ export async function GET(request: NextRequest) {
     }
     await ensureCalendar();
     // Back-fill existing items after responding; Settings shows progress via "last synced".
-    after(() => syncDirty({ now: new Date() }));
+    // Re-link events left from an earlier connection first, so nothing is created twice.
+    after(async () => {
+      await relinkCalendarEvents().catch((e: unknown) => console.error("Re-linking calendar events failed:", e));
+      await syncDirty({ now: new Date() });
+    });
     return back("connected");
   } catch (error) {
     console.error("Google connect failed:", error);

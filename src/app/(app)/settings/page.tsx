@@ -96,8 +96,6 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
             reminderTime={settings.reminderTime}
             combined={settings.remindersCombined}
             channelPush={settings.channelPush}
-            channelEmail={settings.channelEmail}
-            gmailConnected={gmail?.status === "ok"}
             constants={constantsOf(settings)}
           />
           <p className="mt-4 border-t pt-4 text-xs text-muted-foreground">
@@ -174,9 +172,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
                     }
                   : null
               }
-              calendarEmail={calendar?.googleEmail ?? null}
               scanHours={settings.gmailScanHours}
-              digest={settings.gmailDigestEnabled}
               ai={aiUsage ? { enabled: settings.llmExtractorEnabled, ...aiUsage } : null}
               filters={gmailFilters}
               result={typeof gmailResult === "string" ? gmailResult : null}

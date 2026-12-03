@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { buildRawEmail, encodeHeader } from "@/lib/email/mime";
 import type { GmailMessage, ParsedEmail } from "@/lib/gmail/message";
 import { localParts } from "@/lib/time";
 import { schema } from "@/server/db";
-import type { GmailClient } from "@/server/integrations/google";
+import { GMAIL_SCOPES, restGmailClient, type GmailClient } from "@/server/integrations/google";
 import { listCandidates } from "@/server/services/candidates";
 import type { ServiceContext } from "@/server/services/context";
 import { scanGmail } from "@/server/services/gmail";
@@ -69,7 +68,6 @@ describe("AI extractor output handling", () => {
 
 let testDb: Awaited<ReturnType<typeof createTestDb>>;
 const hooks = globalThis as { __orbitLlm?: LlmCaller; __orbitGmailClient?: GmailClient };
-let sent: string[];
 let llmCalls: number;
 
 class FakeGmail implements GmailClient {
@@ -85,10 +83,6 @@ class FakeGmail implements GmailClient {
   }
   async getMessage(id: string) {
     return this.box.find((m) => m.id === id)!;
-  }
-  async sendRaw(raw: string) {
-    sent.push(Buffer.from(raw, "base64url").toString("utf8"));
-    return { id: "sent" };
   }
 }
 
@@ -125,10 +119,9 @@ beforeEach(async () => {
     purpose: "gmail",
     googleEmail: "me@gmail.com",
     refreshTokenEnc: "v1.unused",
-    scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"],
+    scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
   });
-  await updateSettings({ llmExtractorEnabled: true, gmailDigestEnabled: true, channelPush: false, channelEmail: false, reminderTime: "09:00" });
-  sent = [];
+  await updateSettings({ llmExtractorEnabled: true, channelPush: false, reminderTime: "09:00" });
   llmCalls = 0;
   hooks.__orbitLlm = async () => {
     llmCalls++;
@@ -167,44 +160,37 @@ describe("AI extractor in scans", () => {
   });
 });
 
-describe("emails", () => {
-  it("encodes headers and builds a text + HTML message", () => {
-    expect(encodeHeader("Orbit: 2 dates")).toBe("Orbit: 2 dates");
-    expect(encodeHeader("Quiz — Friday")).toBe(`=?UTF-8?B?${Buffer.from("Quiz — Friday").toString("base64")}?=`);
-    const raw = Buffer.from(buildRawEmail({ to: "a@b.c", from: "Orbit <a@b.c>", subject: "Hi", text: "plain", html: "<b>rich</b>" }), "base64url").toString("utf8");
-    expect(raw).toMatch(/^From: Orbit <a@b\.c>\r\nTo: a@b\.c\r\nSubject: Hi\r\nMIME-Version: 1\.0\r\nContent-Type: multipart\/alternative/);
-    expect(raw).toContain(Buffer.from("plain").toString("base64"));
+describe("Orbit never sends email", () => {
+  it("asks Google for read-only Gmail access", () => {
+    expect(GMAIL_SCOPES).toEqual(["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"]);
   });
 
-  it("sends one digest of new suggestions after a scan, once", async () => {
-    hooks.__orbitGmailClient = new FakeGmail([msg("a", "Viva", email.text)]);
-    await scanGmail(ctx);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("Subject: Orbit: 1 new date to review");
-    expect(sent[0]).toContain("To: me@gmail.com");
-    const body = Buffer.from(sent[0]!.split("base64\r\n\r\n")[1]!.split("\r\n--")[0]!.replace(/\r\n/g, ""), "base64").toString("utf8");
-    expect(body).toContain("Project viva — on Tue 24 Nov, 15:00");
-    expect(body).toContain("http://localhost:3000/inbox");
-    expect((await listCandidates())[0]!.digestSentAt).not.toBeNull();
-
-    await scanGmail(ctx); // nothing new
-    expect(sent).toHaveLength(1);
-  });
-
-  it("can be switched off", async () => {
-    await updateSettings({ gmailDigestEnabled: false });
-    hooks.__orbitGmailClient = new FakeGmail([msg("a", "Viva", email.text)]);
-    await scanGmail(ctx);
-    expect(sent).toEqual([]);
-  });
-
-  it("sends the daily reminder by email when that channel is on", async () => {
-    hooks.__orbitGmailClient = new FakeGmail([]);
-    await updateSettings({ channelEmail: true });
-    await createItem({ type: "task", title: "Lab report", dueAt: new Date("2026-11-21T11:30:00Z") }, ctx);
-    const result = await runDailyReminders({ now: new Date("2026-11-21T03:40:00Z") }); // 09:10 IST
-    expect(result).toMatchObject({ status: "done", delivered: 1 });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("Subject: Lab report");
+  it("only ever makes GET requests to Gmail, even during a scan with finds and a reminder run", async () => {
+    const methods: string[] = [];
+    const realFetch = globalThis.fetch;
+    const box = [msg("a", "Viva", email.text)];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      methods.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+      const json = url.includes("/profile")
+        ? { emailAddress: "me@gmail.com", historyId: "1" }
+        : url.includes("/messages/a")
+          ? box[0]
+          : { messages: [{ id: "a", threadId: "t-a" }] };
+      return new Response(JSON.stringify(json), { status: 200 });
+    }) as typeof fetch;
+    try {
+      hooks.__orbitGmailClient = restGmailClient(async () => "token");
+      await updateSettings({ channelPush: false });
+      const result = await scanGmail(ctx);
+      expect(result?.found).toBeGreaterThan(0);
+      await createItem({ type: "task", title: "Lab report", dueAt: new Date("2026-11-21T11:30:00Z") }, ctx);
+      await runDailyReminders({ now: new Date("2026-11-21T03:40:00Z") });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(methods.length).toBeGreaterThan(0);
+    expect(methods.every((m) => m.startsWith("GET "))).toBe(true);
+    expect(methods.some((m) => /send|drafts/.test(m))).toBe(false);
   });
 });

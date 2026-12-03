@@ -9,7 +9,6 @@ import { NotFoundError, ValidationError } from "../errors";
 import { GoogleApiError, type GmailMessageRef } from "../integrations/google";
 import { listAreas } from "./areas";
 import { addCandidates } from "./candidates";
-import { sendDigest } from "./email";
 import { getConnection, gmailClient, updateConnection } from "./google";
 import { extractWithLlm } from "./llm-extractor";
 import { getSettings } from "./settings";
@@ -106,7 +105,6 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
       throw error;
     }
   }
-  if (result.found) await sendDigest().catch((e: unknown) => console.error("Digest failed:", e));
   if (result.stoppedEarly) {
     // Keep the finds; leave the cursor and the last-scan time so the next tick tries again.
     await updateConnection("gmail", { lastError: "Gmail asked Orbit to slow down; the rest is read on the next scan." });

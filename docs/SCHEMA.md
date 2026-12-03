@@ -154,7 +154,6 @@ The Gmail connection is a `google_connections` row with `purpose = gmail`; `gmai
 | `dedupe_key` | text | hash(message id + normalised title + date); unique |
 | `duplicate_of_item_id` | uuid → items | likely duplicate found at extraction |
 | `item_id` | uuid → items | set on approve / merge |
-| `digest_sent_at` | timestamptz | |
 | `resolved_at` | timestamptz | |
 
 ### `gmail_filters`
@@ -163,5 +162,5 @@ The Gmail connection is a `google_connections` row with `purpose = gmail`; `gmai
 ### `llm_usage`
 `local_date date unique`, `emails_processed int` — enforces the daily cap (incremented atomically before each AI call: `update … where emails_processed < cap`).
 
-### `settings.gmail_digest_enabled` (migration `0007_gmail_digest.sql`)
-boolean, default true — email a digest after a scan finds something. `channel_email` (from Phase 1) is now used for the reminder email.
+### No email (migration `0008_no_email.sql`, 2026-12-03)
+Orbit never sends email. Dropped `candidates.digest_sent_at`, `settings.gmail_digest_enabled` and `settings.channel_email`. The `reminder_channel` enum still lists `email` (unused).

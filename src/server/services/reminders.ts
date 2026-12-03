@@ -15,7 +15,6 @@ import { itemRemindersSchema, reminderSettingsSchema } from "@/lib/validation/re
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
 import { sendPushToAll } from "./notify";
-import { sendReminderEmail } from "./email";
 import { getSettings, updateSettings, type Settings } from "./settings";
 import { itemButtons, sendTelegram } from "./telegram";
 
@@ -100,9 +99,8 @@ export async function itemsToRemind(day: LocalDate, settings: Settings): Promise
 }
 
 type Channel = {
-  name: "push" | "telegram" | "email";
-  /** Email always bundles the day into one message. */
-  alwaysCombined?: boolean;
+  /** Orbit never sends email (the user's rule, 2026-12-03); the DB enum still lists it. */
+  name: "push" | "telegram";
   label: string;
   nowhereNote: string;
   /** reached = devices/chats that accepted it; nowhere = nothing set up to send to. */
@@ -129,16 +127,6 @@ const telegramChannel: Channel = {
       message.itemId ? itemButtons(message.itemId) : undefined,
     );
     return { reached: ok ? 1 : 0, nowhere: false };
-  },
-};
-
-const emailChannel: Channel = {
-  name: "email",
-  label: "Email",
-  nowhereNote: "Email reminders need Gmail connected.",
-  alwaysCombined: true,
-  async send(message) {
-    return { reached: (await sendReminderEmail(message)) ? 1 : 0, nowhere: false };
   },
 };
 
@@ -202,7 +190,6 @@ export async function runDailyReminders(ctx: { now: Date }): Promise<RunResult> 
     const channels: Channel[] = [];
     if (settings.channelPush) channels.push(pushChannel);
     if (settings.channelTelegram && settings.telegramChatId) channels.push(telegramChannel);
-    if (settings.channelEmail) channels.push(emailChannel);
 
     for (const channel of channels) {
       if (!due.length) break;
@@ -216,7 +203,7 @@ export async function runDailyReminders(ctx: { now: Date }): Promise<RunResult> 
       if (!toSend.length) continue;
       let reached = 0;
       let nowhere = false;
-      for (const message of buildReminderMessages(toSend, { combined: channel.alwaysCombined || settings.remindersCombined, today: day })) {
+      for (const message of buildReminderMessages(toSend, { combined: settings.remindersCombined, today: day })) {
         const result = await channel.send(message);
         messages++;
         reached += result.reached;
@@ -283,8 +270,8 @@ export async function recentRuns(limit = 5) {
 export async function updateReminderSettings(input: unknown) {
   const parsed = reminderSettingsSchema.safeParse(input);
   if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the reminder settings");
-  const { reminderTime, remindersCombined, channelPush, channelEmail, constants } = parsed.data;
-  return updateSettings({ reminderTime, remindersCombined, channelPush, channelEmail, reminderConstants: constants });
+  const { reminderTime, remindersCombined, channelPush, constants } = parsed.data;
+  return updateSettings({ reminderTime, remindersCombined, channelPush, reminderConstants: constants });
 }
 
 /** Auto / off / custom days / daily from N days before. */

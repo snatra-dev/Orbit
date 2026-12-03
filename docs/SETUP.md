@@ -352,12 +352,9 @@ mail every …).
 
 ---
 
-## Phase 7b — digest, reminder email, optional AI extractor
+## Phase 7b — optional AI extractor
 
-**Digest and reminder email: nothing to set up.** They're sent from your connected Gmail to
-itself (that's why Gmail asked for "send email on your behalf").
-- The digest is on by default: Settings → Gmail → **Email me a digest**.
-- The daily reminder by email is off by default: Settings → Reminders → **Also by email**.
+(The digest and reminder emails from 7b were removed on 2026-12-03: Orbit never sends email.)
 
 **AI extractor (optional, costs money).** The free extractor handles normal college mail well.
 The AI one (Claude Haiku 5.5) is better with unusual wording.

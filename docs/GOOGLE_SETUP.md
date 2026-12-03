@@ -222,10 +222,8 @@ we'll pick another way.
 
 Settings → **Gmail** → **Connect Gmail** → choose the integration account → **Allow**.
 
-Google lists two permissions:
-- **Read your email.** Orbit only reads; it never changes, deletes or labels anything.
-- **Send email on your behalf.** Used only for the digest and the optional reminder email to
-  yourself (Phase 7b).
+Google asks for one permission: **Read your email.** Orbit only reads; it never sends,
+changes, deletes or labels anything.
 
 Orbit then looks through the past week. New dates appear in the **Review inbox**, which has a
 count in the sidebar, within a minute.

@@ -78,7 +78,6 @@ export const settings = pgTable(
     remindersCombined: boolean("reminders_combined").notNull().default(true),
     channelPush: boolean("channel_push").notNull().default(true),
     channelTelegram: boolean("channel_telegram").notNull().default(false),
-    channelEmail: boolean("channel_email").notNull().default(false),
     gcalPopups: boolean("gcal_popups").notNull().default(false),
     gcalImportEnabled: boolean("gcal_import_enabled").notNull().default(false),
     showGcalEvents: boolean("show_gcal_events").notNull().default(true),
@@ -87,8 +86,6 @@ export const settings = pgTable(
     telegramLinkExpiresAt: timestamp("telegram_link_expires_at", { withTimezone: true }),
     gmailScanHours: integer("gmail_scan_hours").notNull().default(4),
     llmExtractorEnabled: boolean("llm_extractor_enabled").notNull().default(false),
-    /** Phase 7b: email a digest of new Review-inbox suggestions after a scan. */
-    gmailDigestEnabled: boolean("gmail_digest_enabled").notNull().default(true),
     theme: text("theme").notNull().default("dark"),
     ...timestamps,
   },
@@ -227,6 +224,7 @@ export const itemTags = pgTable(
 // ---------------------------------------------------------------------------
 
 export const reminderRunStatus = pgEnum("reminder_run_status", ["running", "done", "failed"]);
+/** "email" is unused (Orbit never sends email since 2026-12-03); kept because Postgres can't drop enum values simply. */
 export const reminderChannel = pgEnum("reminder_channel", ["push", "telegram", "email"]);
 
 /** One row per IST date: the lock that stops two schedulers sending the same day. */
@@ -321,7 +319,6 @@ export const candidates = pgTable(
     dedupeKey: text("dedupe_key").notNull().unique(),
     duplicateOfItemId: uuid("duplicate_of_item_id").references(() => items.id, { onDelete: "set null" }),
     itemId: uuid("item_id").references(() => items.id, { onDelete: "set null" }),
-    digestSentAt: timestamp("digest_sent_at", { withTimezone: true }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     ...timestamps,
   },

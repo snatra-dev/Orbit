@@ -8,8 +8,10 @@ import {
   listGoogleEventsInRange,
   markAllEventsDirty,
   pullCalendarChanges,
+  relinkCalendarEvents,
   syncDirty,
 } from "@/server/services/calendar-sync";
+import { forgetCalendarEvents } from "@/server/services/google";
 import type { ServiceContext } from "@/server/services/context";
 import { createItem, deleteItem, restoreItem, setStatus, updateItem } from "@/server/services/items";
 import { stopRepeating } from "@/server/services/series";
@@ -80,7 +82,16 @@ class FakeCalendar implements CalendarClient {
     const items: RawEvent[] = ids.map((id) => {
       const e = this.events.get(id);
       if (!e) return { id, status: "cancelled" };
-      return { id, etag: e.etag, updated: e.updated, status: "confirmed", summary: e.summary, start: e.start, end: e.end };
+      return {
+        id,
+        etag: e.etag,
+        updated: e.updated,
+        status: "confirmed",
+        summary: e.summary,
+        start: e.start,
+        end: e.end,
+        extendedProperties: e.extendedProperties,
+      };
     });
     return { items, nextSyncToken: `t${this.seq}` };
   }
@@ -162,6 +173,25 @@ describe("calendar sync", () => {
     await testDb.db.update(schema.googleConnections).set({ calendarId: null });
     await ensureCalendar();
     expect(fake.calendars.filter((c) => c.summary === "Orbit")).toHaveLength(1);
+  });
+
+  it("re-links existing events after a disconnect + reconnect instead of duplicating them", async () => {
+    await connect();
+    const a = await task("Essay");
+    const b = await task("Lab report");
+    const keptA = (await row(a.id)).gcalEventId!;
+    // A stray second copy of a's event (e.g. from an earlier reconnect).
+    await fake.insertEvent("cal-Orbit", { ...fake.events.get(keptA)! });
+    await forgetCalendarEvents(); // what Disconnect does
+    expect(await relinkCalendarEvents()).toBe(2);
+    await syncDirty({ now });
+    expect(fake.events.size).toBe(2);
+    expect(fake.calls.filter((c) => c === "insert")).toHaveLength(3); // 2 originals + the stray copy only
+    for (const id of [a.id, b.id]) {
+      const r = await row(id);
+      expect(r.gcalSyncStatus).toBe("synced");
+      expect(fake.events.has(r.gcalEventId!)).toBe(true);
+    }
   });
 
   it("follows create, edit, complete, delete and undo", async () => {

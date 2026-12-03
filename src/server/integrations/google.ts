@@ -58,7 +58,8 @@ export function buildAuthUrl(
     scope: opts.scopes.join(" "),
     access_type: "offline", // → refresh token
     prompt: "consent select_account", // always return a refresh token; let the user pick the account
-    include_granted_scopes: "true",
+    // No include_granted_scopes: a token carries only what this connection asks for, so an
+    // old grant (e.g. gmail.send) can't ride along into a new one.
     state: opts.state,
     code_challenge: opts.codeChallenge,
     code_challenge_method: "S256",
@@ -301,13 +302,12 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
 
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 
-/** Read mail (restricted scope) + send the digest/reminder email from the same account. */
-export const GMAIL_SCOPES = [
-  "openid",
-  "email",
-  "https://www.googleapis.com/auth/gmail.readonly",
-  "https://www.googleapis.com/auth/gmail.send",
-];
+/**
+ * Read mail only. Orbit never sends email — not even to the account itself (the user's rule,
+ * 2026-12-03): there is no send scope and no send code, and the client below can only make
+ * GET requests.
+ */
+export const GMAIL_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"];
 
 export type GmailMessageRef = { id: string; threadId: string };
 
@@ -317,19 +317,15 @@ export interface GmailClient {
   listHistory(startHistoryId: string, pageToken?: string): Promise<{ added: GmailMessageRef[]; historyId: string; nextPageToken?: string }>;
   listMessages(query: string, max: number): Promise<GmailMessageRef[]>;
   getMessage(id: string): Promise<GmailMessage>;
-  /** RFC 2822 message, base64url-encoded by the caller. */
-  sendRaw(raw: string): Promise<{ id: string }>;
 }
 
 export function restGmailClient(getAccessToken: () => Promise<string>): GmailClient {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Read-only by construction: no method other than GET ever reaches Gmail.
+  async function call<T>(method: "GET", path: string): Promise<T> {
+    if (method !== "GET" || /\/(send|drafts)\b/.test(path)) throw new Error("Orbit only reads Gmail");
     const res = await fetch(`${GMAIL_API}${path}`, {
       method,
-      headers: {
-        authorization: `Bearer ${await getAccessToken()}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { authorization: `Bearer ${await getAccessToken()}` },
       cache: "no-store",
     });
     const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
@@ -360,6 +356,5 @@ export function restGmailClient(getAccessToken: () => Promise<string>): GmailCli
       return out.slice(0, max);
     },
     getMessage: (id) => call("GET", `/messages/${encodeURIComponent(id)}?format=full`),
-    sendRaw: (raw) => call("POST", "/messages/send", { raw }),
   };
 }

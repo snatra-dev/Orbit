@@ -93,9 +93,6 @@ class FakeGmail implements GmailClient {
     if (!m) throw new GoogleApiError(404, "gone");
     return m;
   }
-  async sendRaw() {
-    return { id: "sent" };
-  }
 }
 
 let testDb: Awaited<ReturnType<typeof createTestDb>>;

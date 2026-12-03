@@ -10,7 +10,6 @@ import {
   addGmailFilterAction,
   disconnectGmailAction,
   removeGmailFilterAction,
-  setGmailDigestAction,
   setGmailScanHoursAction,
   setLlmExtractorAction,
 } from "@/server/actions/inbox";
@@ -22,9 +21,7 @@ type Filter = { id: string; kind: "allow" | "block"; matchType: "sender" | "doma
 export type GmailSettingsProps = {
   configured: boolean;
   connection: { googleEmail: string; status: "ok" | "needs_reconnect"; lastSyncAt: string | null; lastError: string | null } | null;
-  calendarEmail: string | null;
   scanHours: number;
-  digest: boolean;
   /** Null when the AI extractor isn't configured in the environment. */
   ai: { enabled: boolean; used: number; cap: number } | null;
   filters: Filter[];
@@ -52,7 +49,7 @@ function when(iso: string | null) {
   return new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
 }
 
-export function GmailSettings({ configured, connection, calendarEmail, scanHours, digest, ai, filters, result }: GmailSettingsProps) {
+export function GmailSettings({ configured, connection, scanHours, ai, filters, result }: GmailSettingsProps) {
   const [pending, startTransition] = useTransition();
   const [draft, setDraft] = useState<{ kind: Filter["kind"]; matchType: Filter["matchType"]; value: string }>({
     kind: "allow",
@@ -98,7 +95,6 @@ export function GmailSettings({ configured, connection, calendarEmail, scanHours
             <Mail /> Connect Gmail
           </a>
         </Button>
-        {calendarEmail ? <p className="text-xs text-muted-foreground">Pick {calendarEmail} on Google&apos;s screen to use the same account as Calendar.</p> : null}
       </div>
     );
   }
@@ -162,14 +158,6 @@ export function GmailSettings({ configured, connection, calendarEmail, scanHours
             </option>
           ))}
         </select>
-      </div>
-
-      <div className="flex items-start justify-between gap-4 border-t pt-4">
-        <div>
-          <p className="font-medium">Email me a digest</p>
-          <p className="text-muted-foreground">After a scan finds something: every new date, its source and the exact sentence, with a link to the Review inbox.</p>
-        </div>
-        <Switch checked={digest} label="Email me a digest" disabled={pending} onChange={(on) => act(() => setGmailDigestAction(on), on ? "Digest on" : "Digest off")} />
       </div>
 
       {ai ? (

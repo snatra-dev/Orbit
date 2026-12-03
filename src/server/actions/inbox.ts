@@ -96,13 +96,6 @@ export async function setGmailScanHoursAction(hours: number) {
   });
 }
 
-export async function setGmailDigestAction(on: boolean) {
-  return run(async () => {
-    await updateSettings({ gmailDigestEnabled: on });
-    return null;
-  });
-}
-
 /** The optional AI extractor (only offered when it's configured in the environment). */
 export async function setLlmExtractorAction(on: boolean) {
   return run(async () => {

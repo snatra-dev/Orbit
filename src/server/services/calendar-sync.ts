@@ -399,6 +399,56 @@ export async function ensureCalendar(): Promise<{ id: string; name: string }> {
   return { id: target.id, name: target.summary };
 }
 
+/**
+ * After (re)connecting to a calendar that already has Orbit's events (disconnect forgets the
+ * links but leaves the events): link each event back to its item instead of letting the
+ * back-fill create a second copy. Extra copies of the same item are deleted. Returns the
+ * number of events re-linked.
+ */
+export async function relinkCalendarEvents(): Promise<number> {
+  const conn = await activeCalendar();
+  if (!conn) return 0;
+  const client = calendarClient();
+  const events: RawEvent[] = [];
+  let pageToken: string | undefined;
+  do {
+    const page = await client.listChanges(conn.calendarId, { pageToken });
+    events.push(...page.items);
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+
+  const byItem = new Map<string, RawEvent[]>();
+  for (const e of events) {
+    const itemId = e.extendedProperties?.private?.orbitItemId;
+    if (!itemId || e.status === "cancelled") continue;
+    byItem.set(itemId, [...(byItem.get(itemId) ?? []), e]);
+  }
+  if (!byItem.size) return 0;
+  const rows = await db()
+    .select({ id: items.id, eventId: items.gcalEventId })
+    .from(items)
+    .where(inArray(items.id, [...byItem.keys()]));
+  const known = new Map(rows.map((r) => [r.id, r.eventId]));
+
+  let relinked = 0;
+  for (const [itemId, copies] of byItem) {
+    if (!known.has(itemId)) continue; // item hard-deleted: leave the event alone
+    const current = known.get(itemId);
+    const keep = copies.find((e) => e.id === current) ?? copies[0]!;
+    for (const extra of copies) {
+      if (extra.id !== keep.id) await client.deleteEvent(conn.calendarId, extra.id).catch(() => undefined);
+    }
+    if (current === keep.id) continue;
+    // Pending (not synced) so the next sync rewrites the event from the item as it is now.
+    await db()
+      .update(items)
+      .set({ gcalEventId: keep.id, gcalEtag: keep.etag ?? null, gcalSyncStatus: "pending", updatedAt: sql`${items.updatedAt}` })
+      .where(eq(items.id, itemId));
+    relinked++;
+  }
+  return relinked;
+}
+
 /** Writable calendars for the "use another calendar" picker. */
 export async function listWritableCalendars() {
   if (!(await activeCalendar())) return [];
