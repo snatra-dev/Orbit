@@ -60,6 +60,15 @@ export async function openEmailAction(messageId: string) {
   return quiet(() => gmail.openEmail(messageId));
 }
 
+/** "Show older emails": the next page after the given row. */
+export async function listOlderEmailsAction(before: { sentAt: string; id: string }) {
+  return quiet(async () => {
+    const sentAt = new Date(before.sentAt);
+    if (Number.isNaN(sentAt.getTime()) || !/^[0-9a-f-]{36}$/i.test(before.id)) throw new ValidationError("Bad page cursor");
+    return (await gmail.listEmails({ before: { sentAt, id: before.id } })).map(gmail.toMailRow);
+  });
+}
+
 export async function setEmailUnreadAction(messageId: string, unread: boolean) {
   return quiet(() => gmail.setEmailUnread(messageId, unread));
 }

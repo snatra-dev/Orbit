@@ -15,6 +15,7 @@ import {
 import type { ServiceContext } from "@/server/services/context";
 import {
   addGmailFilter,
+  backfillEmails,
   countUnreadEmails,
   EMAIL_KEEP_DAYS,
   getCandidateEmail,
@@ -89,7 +90,13 @@ class FakeGmail implements GmailClient {
       return [...this.box.values()].filter((m) => m.labelIds?.includes("UNREAD")).map((m) => ({ id: m.id, threadId: m.threadId }));
     }
     this.calls.push(`search:${query}`);
-    return [...this.box.values()].map((m) => ({ id: m.id, threadId: m.threadId }));
+    // Honour Gmail's after:/before: (unix seconds), as the back-fill relies on them; newest first.
+    const after = Number(/after:(\d+)/.exec(query)?.[1] ?? -Infinity);
+    const before = Number(/before:(\d+)/.exec(query)?.[1] ?? Infinity);
+    return [...this.box.values()]
+      .filter((m) => Number(m.internalDate) / 1000 > after && Number(m.internalDate) / 1000 < before)
+      .sort((a, b) => Number(b.internalDate) - Number(a.internalDate))
+      .map((m) => ({ id: m.id, threadId: m.threadId }));
   }
   modified: string[] = [];
   async setUnread(id: string, unread: boolean) {
@@ -411,5 +418,40 @@ describe("All mail", () => {
     const later = new Date(now.getTime() + (EMAIL_KEEP_DAYS + 1) * 86_400_000);
     await scanGmail({ now: later });
     expect(await listEmails()).toEqual([]);
+  });
+
+  const daysAgo = (id: string, days: number) => ({ ...message(id, `Note from ${days} days ago`, "No dates."), internalDate: String(now.getTime() - days * 86_400_000) });
+
+  it("back-fills older mail a batch at a time, back to the keep window, then stops", async () => {
+    for (const d of [2, 10, 30, 59, 70]) gmail.deliver(daysAgo(`old${d}`, d));
+    const first = await backfillEmails(ctx);
+    expect(first).toMatchObject({ done: false });
+    expect((await listEmails()).map((e) => e.gmailMessageId)).toEqual(["old2", "old10", "old30", "old59"]); // not the 70-day one
+    expect(await backfillEmails(ctx)).toEqual({ read: 0, done: true });
+    expect(await backfillEmails(ctx)).toBeNull(); // finished: no more Gmail calls
+    const conn = (await testDb.db.select().from(schema.googleConnections))[0]!;
+    expect(conn.gmailBackfillDone).toBe(true);
+  });
+
+  it("back-fill starts below what the scan already has, and pages through All mail", async () => {
+    for (let d = 1; d <= 5; d++) gmail.deliver(daysAgo(`n${d}`, d));
+    await testDb.db.insert(schema.emails).values({
+      gmailMessageId: "n1",
+      gmailThreadId: "t-n1",
+      subject: "Note from 1 days ago",
+      fromName: "Prof",
+      fromEmail: "prof@pilani.bits-pilani.ac.in",
+      sentAt: new Date(now.getTime() - 86_400_000),
+    });
+    gmail.reads = 0;
+    await backfillEmails(ctx);
+    expect(gmail.reads).toBe(4); // n2–n5 only
+
+    const page1 = await listEmails({ limit: 2 });
+    expect(page1.map((e) => e.gmailMessageId)).toEqual(["n1", "n2"]);
+    const page2 = await listEmails({ limit: 2, before: { sentAt: page1[1]!.sentAt, id: page1[1]!.id } });
+    expect(page2.map((e) => e.gmailMessageId)).toEqual(["n3", "n4"]);
+    const page3 = await listEmails({ limit: 2, before: { sentAt: page2[1]!.sentAt, id: page2[1]!.id } });
+    expect(page3.map((e) => e.gmailMessageId)).toEqual(["n5"]);
   });
 });

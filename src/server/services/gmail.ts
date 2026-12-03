@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray, lt, notInArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { gmailThreadUrl, parseGmailMessage, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
@@ -77,19 +77,21 @@ async function newMessageIds(cursor: string | null): Promise<{ refs: GmailMessag
   return { refs, nextCursor: profile.historyId, truncated: false };
 }
 
-export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> {
-  const conn = await getConnection("gmail");
-  if (!conn || conn.status !== "ok") return null;
+/**
+ * Reads each message: lists it in All mail, then (if the filters allow) runs the date finder.
+ * Stops early, keeping what it read, when Google asks to slow down. Returns the oldest sent
+ * time it saw (for the back-fill).
+ */
+async function readMessages(refs: GmailMessageRef[], result: ScanResult, ctx: { now: Date }): Promise<Date | null> {
   const gmail = gmailClient();
   const filters = await listGmailFilters();
   const areaSlugs = (await listAreas()).map((a) => a.slug);
-
-  const { refs, nextCursor, truncated } = await newMessageIds(conn.gmailHistoryId);
-  const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated, stoppedEarly: false };
+  let oldest: Date | null = null;
   for (const ref of refs) {
     try {
       const raw = await gmail.getMessage(ref.id);
       const email = parseGmailMessage(raw);
+      if (!oldest || email.date < oldest) oldest = email.date;
       if (!labelsAllowReading(raw.labelIds ?? [], email.fromEmail)) continue;
       // All mail lists every email the scan reads; the filters below only steer the date finder.
       await saveEmail(raw, email);
@@ -107,6 +109,16 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
       throw error;
     }
   }
+  return oldest;
+}
+
+export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> {
+  const conn = await getConnection("gmail");
+  if (!conn || conn.status !== "ok") return null;
+
+  const { refs, nextCursor, truncated } = await newMessageIds(conn.gmailHistoryId);
+  const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated, stoppedEarly: false };
+  await readMessages(refs, result, ctx);
   if (result.stoppedEarly) {
     // Keep the finds; leave the cursor and the last-scan time so the next tick tries again.
     await updateConnection("gmail", { lastError: "Gmail asked Orbit to slow down; the rest is read on the next scan." });
@@ -116,6 +128,37 @@ export async function scanGmail(ctx: { now: Date }): Promise<ScanResult | null> 
   await updateConnection("gmail", { lastSyncAt: ctx.now, lastError: null });
   await db().update(schema.googleConnections).set({ gmailHistoryId: nextCursor }).where(eq(schema.googleConnections.purpose, "gmail"));
   return result;
+}
+
+/** Emails the back-fill reads per tick: well under Google's ~115 reads a minute. */
+export const BACKFILL_BATCH = 80;
+
+/**
+ * Fills All mail with older mail, one batch per tick (the tick runs it only when no scan ran,
+ * so the two never share a minute of Google's limit). Walks back from the oldest email seen
+ * until EMAIL_KEEP_DAYS, then marks itself done. Restarts when Gmail is (re)connected.
+ */
+export async function backfillEmails(ctx: { now: Date }): Promise<{ read: number; done: boolean } | null> {
+  const conn = await getConnection("gmail");
+  if (!conn || conn.status !== "ok" || conn.gmailBackfillDone) return null;
+  const [oldestStored] = await db().select({ at: emails.sentAt }).from(emails).orderBy(asc(emails.sentAt)).limit(1);
+  const before = conn.gmailBackfillBefore ?? oldestStored?.at ?? ctx.now;
+  const since = new Date(ctx.now.getTime() - EMAIL_KEEP_DAYS * 86_400_000);
+  const secs = (d: Date) => Math.floor(d.getTime() / 1000);
+  const refs = await gmailClient().listMessages(`${GMAIL_SCAN_QUERY} after:${secs(since)} before:${secs(before)}`, BACKFILL_BATCH);
+
+  const setState = (patch: { gmailBackfillBefore?: Date; gmailBackfillDone?: boolean }) =>
+    db().update(schema.googleConnections).set(patch).where(eq(schema.googleConnections.purpose, "gmail"));
+  if (!refs.length) {
+    await setState({ gmailBackfillDone: true });
+    return { read: 0, done: true };
+  }
+  const result: ScanResult = { messages: refs.length, read: 0, found: 0, truncated: false, stoppedEarly: false };
+  const oldest = await readMessages(refs, result, ctx);
+  // Slowed down: keep the cursor, so this batch is tried again (already-saved emails are just updated).
+  if (!result.stoppedEarly && oldest) await setState({ gmailBackfillBefore: oldest });
+  if (!result.stoppedEarly && !oldest) await setState({ gmailBackfillDone: true }); // nothing readable left
+  return { read: result.read, done: false };
 }
 
 /** For the tick: scan when the configured interval has passed. */
@@ -177,15 +220,23 @@ async function refreshUnread(ctx: { now: Date }) {
 
 export type EmailRow = typeof emails.$inferSelect & { gmailUrl: string; hasSuggestion: boolean };
 
-/** All mail, newest first. `hasSuggestion` = a date from it is waiting in Suggestions. */
-export async function listEmails(opts: { limit?: number; unreadOnly?: boolean } = {}): Promise<EmailRow[]> {
+/** Emails per page of All mail ("Show older emails" loads the next page). */
+export const EMAILS_PAGE = 100;
+
+/**
+ * All mail, newest first, one page at a time: `before` = the last row of the previous page
+ * (sent time + id, so emails sent in the same second aren't skipped).
+ * `hasSuggestion` = a date from it is waiting in Suggestions.
+ */
+export async function listEmails(opts: { limit?: number; before?: { sentAt: Date; id: string } } = {}): Promise<EmailRow[]> {
   const conn = await getConnection("gmail");
+  const b = opts.before;
   const rows = await db()
     .select()
     .from(emails)
-    .where(opts.unreadOnly ? eq(emails.unread, true) : undefined)
-    .orderBy(desc(emails.sentAt))
-    .limit(opts.limit ?? 200);
+    .where(b ? or(lt(emails.sentAt, b.sentAt), and(eq(emails.sentAt, b.sentAt), lt(emails.id, b.id))) : undefined)
+    .orderBy(desc(emails.sentAt), desc(emails.id))
+    .limit(opts.limit ?? EMAILS_PAGE);
   const withDates = rows.length
     ? await db()
         .selectDistinct({ id: schema.candidates.gmailMessageId })
@@ -194,6 +245,41 @@ export async function listEmails(opts: { limit?: number; unreadOnly?: boolean } 
     : [];
   const suggested = new Set(withDates.map((r) => r.id));
   return rows.map((r) => ({ ...r, gmailUrl: gmailThreadUrl(r.gmailThreadId, conn?.googleEmail), hasSuggestion: suggested.has(r.gmailMessageId) }));
+}
+
+/** What the All mail screen gets for one email (plain JSON: dates as ISO strings). */
+export type MailRow = {
+  id: string;
+  messageId: string;
+  subject: string;
+  fromName: string;
+  fromEmail: string;
+  sentAt: string;
+  preview: string;
+  unread: boolean;
+  attachments: { name: string; type: string }[];
+  pictures: number;
+  mostlyPicture: boolean;
+  gmailUrl: string;
+  hasSuggestion: boolean;
+};
+
+export function toMailRow(e: EmailRow): MailRow {
+  return {
+    id: e.id,
+    messageId: e.gmailMessageId,
+    subject: e.subject,
+    fromName: e.fromName,
+    fromEmail: e.fromEmail,
+    sentAt: e.sentAt.toISOString(),
+    preview: e.preview,
+    unread: e.unread,
+    attachments: e.attachments,
+    pictures: e.pictures,
+    mostlyPicture: e.mostlyPicture,
+    gmailUrl: e.gmailUrl,
+    hasSuggestion: e.hasSuggestion,
+  };
 }
 
 export async function countUnreadEmails(): Promise<number> {
@@ -268,7 +354,10 @@ export async function openEmail(messageId: string): Promise<FullEmail & { inGmai
 /** After connecting: start from now (the first scan still looks back a week). */
 
 export async function resetGmailCursor() {
-  await db().update(schema.googleConnections).set({ gmailHistoryId: null, lastSyncAt: null }).where(eq(schema.googleConnections.purpose, "gmail"));
+  await db()
+    .update(schema.googleConnections)
+    .set({ gmailHistoryId: null, lastSyncAt: null, gmailBackfillBefore: null, gmailBackfillDone: false })
+    .where(eq(schema.googleConnections.purpose, "gmail"));
 }
 
 // ---------------------------------------------------------------------------

@@ -91,6 +91,7 @@ async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
     refreshTokenEnc: "v1.fake",
     lastSyncAt: new Date(),
     gmailHistoryId: "1",
+    gmailBackfillDone: true, // the tick must not try to reach Gmail with the fake token
   });
   const day = (d: number, hh: number, mm = 0) => {
     const t = new Date(Date.now() + d * 86_400_000);

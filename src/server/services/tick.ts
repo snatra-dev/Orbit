@@ -2,7 +2,7 @@ import "server-only";
 import { and, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { db, schema } from "../db";
 import { pullCalendarChanges, syncDirty } from "./calendar-sync";
-import { scanGmailIfDue } from "./gmail";
+import { backfillEmails, scanGmailIfDue } from "./gmail";
 import { runDailyReminders } from "./reminders";
 import { materialiseAllSeries } from "./series";
 
@@ -57,5 +57,7 @@ export async function runTick(ctx: { now: Date }) {
   const purge = await job(() => purgeDeleted(ctx));
   // Last: it can be the slowest, and nothing above depends on it.
   const gmail = await job(() => scanGmailIfDue(ctx));
-  return { at: ctx.now.toISOString(), series, pull, push, reminders, purge, gmail };
+  // Older mail for All mail, only in ticks without a scan (Google's per-minute limit).
+  const backfill = gmail.ok && gmail.result === null ? await job(() => backfillEmails(ctx)) : { ok: true as const, result: "skipped" };
+  return { at: ctx.now.toISOString(), series, pull, push, reminders, purge, gmail, backfill };
 }

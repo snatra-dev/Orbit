@@ -1,0 +1,2 @@
+ALTER TABLE "google_connections" ADD COLUMN "gmail_backfill_before" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "google_connections" ADD COLUMN "gmail_backfill_done" boolean DEFAULT false NOT NULL;

@@ -2,7 +2,7 @@ import { Inbox, MailX } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CandidateCard, type CandidateCardData } from "@/components/inbox/candidate-card";
-import { MailList, type MailRow } from "@/components/inbox/mail-list";
+import { MailList } from "@/components/inbox/mail-list";
 import { ScanButton } from "@/components/inbox/scan-button";
 import { EmptyState, Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { requireUserOrRedirect } from "@/server/auth";
 import { listAreas } from "@/server/services/areas";
 import { listCandidates, type CandidateView } from "@/server/services/candidates";
-import { canMarkRead, countUnreadEmails, listEmails, type EmailRow } from "@/server/services/gmail";
+import { canMarkRead, countUnreadEmails, EMAILS_PAGE, listEmails, toMailRow } from "@/server/services/gmail";
 import { getConnection } from "@/server/services/google";
 import { listItems } from "@/server/services/items";
 
@@ -34,23 +34,6 @@ function toCard(c: CandidateView): CandidateCardData {
     gmailUrl: c.gmailUrl,
     area: c.suggestedArea,
     duplicateOf: c.duplicateOf ? { id: c.duplicateOf.id, title: c.duplicateOf.title, at: iso(c.duplicateOf.dueAt ?? c.duplicateOf.startAt) } : null,
-  };
-}
-
-function toRow(e: EmailRow): MailRow {
-  return {
-    messageId: e.gmailMessageId,
-    subject: e.subject,
-    fromName: e.fromName,
-    fromEmail: e.fromEmail,
-    sentAt: e.sentAt.toISOString(),
-    preview: e.preview,
-    unread: e.unread,
-    attachments: e.attachments,
-    pictures: e.pictures,
-    mostlyPicture: e.mostlyPicture,
-    gmailUrl: e.gmailUrl,
-    hasSuggestion: e.hasSuggestion,
   };
 }
 
@@ -115,7 +98,12 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
     return (
       <Page {...header}>
         <Tabs active="mail" pending={pending.length} unread={unread} />
-        <MailList rows={rows.map(toRow)} canMarkRead={canMarkRead(gmail)} />
+        <MailList
+          rows={rows.map(toMailRow)}
+          hasMore={rows.length === EMAILS_PAGE}
+          canMarkRead={canMarkRead(gmail)}
+          loadingOlder={!gmail.gmailBackfillDone}
+        />
       </Page>
     );
   }

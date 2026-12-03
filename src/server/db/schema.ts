@@ -200,6 +200,12 @@ export const googleConnections = pgTable("google_connections", {
   calendarSyncToken: text("calendar_sync_token"),
   /** Gmail scan cursor (Phase 7). */
   gmailHistoryId: text("gmail_history_id"),
+  /**
+   * All mail back-fill (2026-12-03): older mail is loaded a batch per tick, walking back from
+   * here. Null = not started (starts from the oldest stored email); done = reached 60 days back.
+   */
+  gmailBackfillBefore: timestamp("gmail_backfill_before", { withTimezone: true }),
+  gmailBackfillDone: boolean("gmail_backfill_done").notNull().default(false),
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
   lastError: text("last_error"),
   ...timestamps,
