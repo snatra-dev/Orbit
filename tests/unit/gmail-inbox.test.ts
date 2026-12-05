@@ -23,6 +23,7 @@ import {
   getCandidateEmail,
   listEmails,
   openEmail,
+  toMailRow,
   setEmailUnread,
   MAX_MESSAGES_PER_SCAN,
   listGmailFilters,
@@ -189,8 +190,19 @@ describe("Gmail scan", () => {
       message("f1", "Win INR 1 Million with SBI Life IdeationX 3.0", "Apply today. Register by 28 Nov 2026 to take part.", "Team Unstop <noreply@unstop.news>", ["INBOX", "CATEGORY_PROMOTIONS"]),
     );
     gmail.deliver(PROMO); // a sale: dropped
-    expect(await scanGmail(ctx)).toMatchObject({ messages: 3, read: 2, found: 2 });
+    // Both kept; only the campus one is searched for dates (Unstop is external).
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 3, read: 1, found: 1 });
     expect((await listEmails()).map((e) => e.gmailMessageId).sort()).toEqual(["f1", "n1"]);
+  });
+
+  it("lists mail from outside BITS as External, but never suggests dates from it", async () => {
+    gmail.deliver(message("x1", "Hackathon registrations close soon", "Register by 28 Nov 2026 at 11:59 PM.", "Devfolio <team@devfolio.co>"));
+    gmail.deliver(HACK); // campus sender
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 2, read: 1, found: 1 });
+    expect((await listCandidates()).map((c) => c.gmailMessageId)).toEqual(["h1"]);
+    const rows = (await listEmails()).map(toMailRow);
+    expect(rows.find((r) => r.messageId === "x1")).toMatchObject({ external: true, hasSuggestion: false });
+    expect(rows.find((r) => r.messageId === "h1")).toMatchObject({ external: false, hasSuggestion: true });
   });
 
   it("keeps what it read when Google asks it to slow down, and finishes on the next scan", async () => {

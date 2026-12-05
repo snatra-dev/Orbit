@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
-import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
+import { GMAIL_SCAN_QUERY, isCampusSender, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { gmailThreadUrl, parseGmailMessage, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
 import { looksUseful } from "@/lib/extract/relevance";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
@@ -96,8 +96,10 @@ async function readMessages(refs: GmailMessageRef[], result: ScanResult, ctx: { 
       if (!labelsAllowReading(raw.labelIds ?? [])) continue;
       // Promotions/Social/Forums mail is kept only when it looks useful (src/lib/extract/relevance.ts).
       if (!looksUseful(email, raw.labelIds ?? [])) continue;
-      // All mail lists every email the scan keeps; the filters below only steer the date finder.
+      // All mail lists every email the scan keeps; the rules below only steer the date finder.
       await saveEmail(raw, email);
+      // Mail from outside BITS (Gmail's "External" tag) is listed but never suggested (user, 2026-12-05).
+      if (!isCampusSender(email.fromEmail)) continue;
       if (!shouldRead(email, filters)) continue;
       result.read++;
       const { found, by } = await extract(email, { now: ctx.now, areaSlugs });
@@ -265,6 +267,8 @@ export type MailRow = {
   mostlyPicture: boolean;
   gmailUrl: string;
   hasSuggestion: boolean;
+  /** Sent from outside BITS, like Gmail's "External" tag. Never suggested. */
+  external: boolean;
 };
 
 export function toMailRow(e: EmailRow): MailRow {
@@ -282,6 +286,7 @@ export function toMailRow(e: EmailRow): MailRow {
     mostlyPicture: e.mostlyPicture,
     gmailUrl: e.gmailUrl,
     hasSuggestion: e.hasSuggestion,
+    external: !isCampusSender(e.fromEmail),
   };
 }
 

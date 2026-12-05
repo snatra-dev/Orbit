@@ -190,7 +190,17 @@ function MailItem({ m, areas, onUnread }: { m: MailRow; areas: AreaOption[]; onU
         )}
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className={cn("min-w-0 flex-1 truncate text-sm", m.unread ? "font-semibold" : "text-muted-foreground")}>{m.fromName}</span>
+            <span className={cn("min-w-0 flex-1 truncate text-sm", m.unread ? "font-semibold" : "text-muted-foreground")}>
+              {m.fromName}
+              {m.external ? (
+                <span
+                  title="From outside BITS. Orbit doesn't look for dates in these; use Add to Orbit if one matters."
+                  className="ml-2 inline-block rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-px align-middle text-[10px] font-medium tracking-wide text-amber-700 uppercase dark:text-amber-300"
+                >
+                  External
+                </span>
+              ) : null}
+            </span>
             {icons}
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{listTime(m.sentAt)}</span>
           </span>

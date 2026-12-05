@@ -64,6 +64,9 @@ test("All mail: every email, unread first in bold, with what Orbit can't show", 
   const news = row("Weekly newsletter");
   await expect(news.getByLabel("Unread")).toHaveCount(0);
   await expect(news.getByLabel(/date from this email/)).toBeVisible();
+  // Mail from outside BITS is tagged, like Gmail's "External".
+  await expect(row("Trending opportunities").getByText("External", { exact: true })).toBeVisible();
+  await expect(news.getByText("External", { exact: true })).toHaveCount(0);
 
   // The seeded connection predates the read/unread permission: a reconnect is offered.
   await expect(main.getByRole("link", { name: "Reconnect Gmail" })).toHaveAttribute("href", "/api/google/connect?purpose=gmail");

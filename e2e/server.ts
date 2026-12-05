@@ -174,6 +174,16 @@ async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
         preview: "Quiz 2 will be held next week",
         unread: false,
       },
+      {
+        ...mail,
+        gmailMessageId: `m-unstop-${project}`,
+        fromEmail: "noreply@unstop.news",
+        subject: `Trending opportunities (${project})`,
+        fromName: "Team Unstop",
+        sentAt: new Date(Date.now() - 10_800_000),
+        preview: "Apply now",
+        unread: false,
+      },
     ]);
   }
 }
