@@ -4,7 +4,7 @@ import { db, schema } from "../db";
 import { pullCalendarChanges, syncDirty } from "./calendar-sync";
 import { refreshCalendarSuggestions } from "./calendar-suggestions";
 import { backfillEmails, scanGmailIfDue } from "./gmail";
-import { runDailyReminders } from "./reminders";
+import { dailyRunPending, runDailyReminders } from "./reminders";
 import { materialiseAllSeries } from "./series";
 
 /**
@@ -54,7 +54,9 @@ export async function runTick(ctx: { now: Date }) {
   const series = await job(() => materialiseAllSeries(ctx));
   const pull = await job(() => pullCalendarChanges(ctx));
   const push = await job(() => syncDirty(ctx));
-  const calendarSuggestions = await job(() => refreshCalendarSuggestions(ctx));
+  // Once a day, just before the reminders (user, 2026-12-06: they rarely change Google
+  // Calendar). Scan now in the Inbox refreshes on demand.
+  const calendarSuggestions = await job(async () => ((await dailyRunPending(ctx)) ? refreshCalendarSuggestions(ctx) : "not_due"));
   const reminders = await job(() => runDailyReminders(ctx));
   const purge = await job(() => purgeDeleted(ctx));
   // Last: it can be the slowest, and nothing above depends on it.

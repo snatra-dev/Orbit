@@ -1,5 +1,6 @@
 import { APP_NAME, APP_TIMEZONE } from "@/lib/config";
 import { addLocalDays, localDateOf } from "@/lib/time";
+import { descriptionToText } from "./incoming";
 
 /**
  * Pure mapping from an item to a Google Calendar event body (Calendar API v3 `Event`).
@@ -51,13 +52,10 @@ export function isSyncable(item: SyncableItem): boolean {
 
 const minutes = (n: number) => n * 60_000;
 
-export function itemToEvent(
-  item: SyncableItem,
-  options: { popups: boolean; appUrl: string },
-): GcalEventBody | null {
-  if (!isSyncable(item)) return null;
-  const start = (item.type === "task" ? item.dueAt : item.startAt)!;
-
+/** The start/end Google needs for an item (a task is a short block at its deadline). Null if undated. */
+export function eventTimes(item: SyncableItem): { start: EventTime; end: EventTime } | null {
+  const start = item.type === "task" ? item.dueAt : item.startAt;
+  if (!start) return null;
   let range: { start: EventTime; end: EventTime };
   if (item.allDay) {
     const first = localDateOf(start);
@@ -74,6 +72,15 @@ export function itemToEvent(
     const at = (d: Date) => ({ dateTime: d.toISOString(), timeZone: APP_TIMEZONE });
     range = { start: at(start), end: at(end) };
   }
+  return range;
+}
+
+export function itemToEvent(
+  item: SyncableItem,
+  options: { popups: boolean; appUrl: string },
+): GcalEventBody | null {
+  if (!isSyncable(item)) return null;
+  const range = eventTimes(item)!;
 
   const title = item.type === "task" ? `Due: ${item.title}` : item.title;
   const link = `${options.appUrl.replace(/\/$/, "")}/today?item=${item.id}`;
@@ -93,4 +100,40 @@ export function itemToEvent(
     },
     extendedProperties: { private: { orbitItemId: item.id } },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Events from the user's own calendars (added from Inbox → From your Google Calendar)
+// ---------------------------------------------------------------------------
+
+type PatchTime = { date: string | null; dateTime: string | null; timeZone: string | null };
+/** A PATCH body for the user's own event: only what changed, nothing of Orbit's added. */
+export type GcalEventPatch = { summary?: string; description?: string; start?: PatchTime; end?: PatchTime };
+type CurrentEvent = { summary?: string; description?: string; start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string } };
+
+function sameTime(want: EventTime, have: { date?: string; dateTime?: string } | undefined): boolean {
+  if ("date" in want) return have?.date === want.date && !have.dateTime;
+  return Boolean(have?.dateTime) && new Date(have!.dateTime!).getTime() === new Date(want.dateTime).getTime();
+}
+// Switching between all-day and timed needs the other field cleared explicitly.
+const patchTime = (t: EventTime): PatchTime =>
+  "date" in t ? { date: t.date, dateTime: null, timeZone: null } : { date: null, dateTime: t.dateTime, timeZone: t.timeZone };
+
+/**
+ * What to change on the user's own Google event so it matches the Orbit item made from it:
+ * title, date/time and notes (user, 2026-12-06). Notes are sent only when they have text and
+ * differ from the event's description, so an empty Orbit note never wipes it. Done, dropped
+ * and deleted items leave the event alone (handled by the caller). Null = nothing to change.
+ */
+export function ownEventPatch(item: SyncableItem, current: CurrentEvent): GcalEventPatch | null {
+  const patch: GcalEventPatch = {};
+  if (item.title.trim() && item.title !== (current.summary ?? "").trim()) patch.summary = item.title;
+  const notes = item.notes?.trim();
+  if (notes && notes !== descriptionToText(current.description)) patch.description = notes.slice(0, 8000);
+  const times = eventTimes(item);
+  if (times && !(sameTime(times.start, current.start) && sameTime(times.end, current.end))) {
+    patch.start = patchTime(times.start);
+    patch.end = patchTime(times.end);
+  }
+  return Object.keys(patch).length ? patch : null;
 }

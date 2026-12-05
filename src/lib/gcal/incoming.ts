@@ -19,6 +19,23 @@ export type IncomingEvent = {
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Google event descriptions may be HTML (links, line breaks): plain text for Orbit's notes. */
+export function descriptionToText(description: string | undefined | null): string {
+  if (!description) return "";
+  return description
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 /** Start/end as instants; all-day ends become the last day (inclusive), Orbit's convention. */
 function times(e: IncomingEvent): { start: Date; end: Date | null; allDay: boolean } | null {
   if (e.start?.date && DATE.test(e.start.date)) {

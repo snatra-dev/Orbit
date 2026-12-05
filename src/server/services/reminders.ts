@@ -170,6 +170,17 @@ async function finishRun(day: LocalDate, status: "done" | "failed", summary: Rec
     .where(eq(reminderRuns.localDate, day));
 }
 
+/**
+ * True from the configured reminder time until today's run is done: lets once-a-day jobs
+ * (Google Calendar suggestions) run in the same tick, just before the reminders.
+ */
+export async function dailyRunPending(ctx: { now: Date }): Promise<boolean> {
+  const settings = await getSettings();
+  if (!reminderTimeReached(ctx.now, settings.reminderTime)) return false;
+  const [existing] = await db().select().from(reminderRuns).where(eq(reminderRuns.localDate, localDateOf(ctx.now)));
+  return existing?.status !== "done";
+}
+
 export async function runDailyReminders(ctx: { now: Date }): Promise<RunResult> {
   const settings = await getSettings();
   const day = localDateOf(ctx.now);

@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { APP_NAME } from "@/lib/config";
 import { env } from "@/lib/env";
-import { itemToEvent } from "@/lib/gcal/event";
+import { itemToEvent, ownEventPatch } from "@/lib/gcal/event";
 import { itemPatchFromEvent, toExternalEvent, type ExternalEvent } from "@/lib/gcal/incoming";
 import { addLocalDays, localDateOf, startOfLocalDate, type LocalDate } from "@/lib/time";
 import { db, schema } from "../db";
@@ -52,10 +52,61 @@ async function record(row: ItemRow, patch: Partial<ItemRow>) {
     );
 }
 
+/** `<calendarId>|<eventId>` of an item added from the user's own Google calendar. */
+export function parseEventKey(key: string): { calendarId: string; eventId: string } | null {
+  const at = key.lastIndexOf("|");
+  return at > 0 ? { calendarId: key.slice(0, at), eventId: key.slice(at + 1) } : null;
+}
+
+/**
+ * An item added from the user's own Google calendar (source `gcal`): Orbit edits to its title,
+ * date/time and notes are copied onto that event (user, 2026-12-06). Marking it done or
+ * dropped, or deleting it, leaves the event alone; an event deleted in Google stays deleted.
+ * The event isn't Orbit's, so it's patched field by field and never re-created or removed.
+ */
+async function syncOwnEvent(row: ItemRow, client: CalendarClient): Promise<SyncOutcome> {
+  const ref = row.sourceRef ? parseEventKey(row.sourceRef) : null;
+  if (!ref) return "unchanged"; // still being added (createItem syncs before source_ref is set)
+  const dirty = !row.gcalSyncedAt || row.updatedAt > row.gcalSyncedAt || row.gcalSyncStatus === "error" || row.gcalSyncStatus === "pending";
+  if (!dirty) return "unchanged";
+  if (row.deletedAt || row.status === "dropped") {
+    await record(row, { gcalSyncStatus: "none", gcalSyncedAt: row.updatedAt, gcalError: null });
+    return "unchanged";
+  }
+  let current;
+  try {
+    current = await client.getEvent(ref.calendarId, ref.eventId);
+  } catch (error) {
+    if (!(error instanceof GoogleApiError && (error.status === 404 || error.status === 410))) throw error;
+    current = null;
+  }
+  if (!current || current.status === "cancelled") {
+    // Deleted in Google: deletes don't sync, so the item just stops following it.
+    await record(row, { gcalSyncStatus: "none", gcalSyncedAt: row.updatedAt, gcalError: null });
+    return "unchanged";
+  }
+  const patch = ownEventPatch(row, current);
+  const etag = patch ? (await client.patchEvent(ref.calendarId, ref.eventId, patch)).etag : current.etag;
+  await record(row, { gcalEtag: etag ?? null, gcalSyncStatus: "synced", gcalSyncedAt: row.updatedAt, gcalError: null });
+  return patch ? "updated" : "unchanged";
+}
+
 async function syncRow(
   row: ItemRow,
   ctx: { client: CalendarClient; calendarId: string; popups: boolean },
 ): Promise<SyncOutcome> {
+  if (row.source === "gcal") {
+    try {
+      return await syncOwnEvent(row, ctx.client);
+    } catch (error) {
+      const revoked = error instanceof GoogleAuthRevokedError;
+      const message = error instanceof Error ? error.message : String(error);
+      await record(row, { gcalSyncStatus: revoked ? "pending" : "error", gcalError: message.slice(0, 500) });
+      if (revoked) throw error;
+      console.error(`Couldn't update the Google event for item ${row.id}:`, message);
+      return "error";
+    }
+  }
   const body = itemToEvent(row, { popups: ctx.popups, appUrl: env().BETTER_AUTH_URL });
   const { client, calendarId } = ctx;
   try {

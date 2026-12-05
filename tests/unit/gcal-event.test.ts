@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSyncable, itemToEvent, type SyncableItem } from "@/lib/gcal/event";
+import { isSyncable, itemToEvent, ownEventPatch, type SyncableItem } from "@/lib/gcal/event";
 
 const ist = (iso: string) => new Date(`${iso}+05:30`);
 const base: SyncableItem = {
@@ -84,5 +84,46 @@ describe("itemToEvent", () => {
   it("puts notes above the link and returns null for unsyncable items", () => {
     expect(itemToEvent({ ...base, notes: "  Chapters 3-5  " }, opts)!.description).toMatch(/^Chapters 3-5\n\nOpen in Orbit: /);
     expect(itemToEvent({ ...base, dueAt: null }, opts)).toBeNull();
+  });
+});
+
+describe("ownEventPatch (items added from the user's own Google calendar)", () => {
+  const base = {
+    id: "i1",
+    type: "event" as const,
+    title: "Hackathon",
+    notes: null,
+    status: "todo" as const,
+    dueAt: null,
+    startAt: new Date("2026-11-28T04:30:00Z"),
+    endAt: new Date("2026-11-28T12:30:00Z"),
+    allDay: false,
+    rrule: null,
+    deletedAt: null,
+    source: "gcal",
+  };
+  const current = {
+    summary: "Hackathon",
+    description: "<b>Team</b> of 3",
+    start: { dateTime: "2026-11-28T10:00:00+05:30" },
+    end: { dateTime: "2026-11-28T18:00:00+05:30" },
+  };
+
+  it("is null when nothing differs (times compared as instants, HTML description as text)", () => {
+    expect(ownEventPatch(base, current)).toBeNull();
+    expect(ownEventPatch({ ...base, notes: "Team of 3" }, current)).toBeNull();
+  });
+
+  it("sends only what changed, never wiping the description with an empty note", () => {
+    expect(ownEventPatch({ ...base, title: "Hackathon finals", notes: "" }, current)).toEqual({ summary: "Hackathon finals" });
+    expect(ownEventPatch({ ...base, notes: "Bring laptop" }, current)).toEqual({ description: "Bring laptop" });
+  });
+
+  it("switching to all-day clears the time fields", () => {
+    const patch = ownEventPatch({ ...base, allDay: true, startAt: new Date("2026-11-27T18:30:00Z"), endAt: null }, current);
+    expect(patch).toEqual({
+      start: { date: "2026-11-28", dateTime: null, timeZone: null },
+      end: { date: "2026-11-29", dateTime: null, timeZone: null },
+    });
   });
 });

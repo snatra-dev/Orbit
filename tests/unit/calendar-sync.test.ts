@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { GcalEventBody } from "@/lib/gcal/event";
+import type { GcalEventBody, GcalEventPatch } from "@/lib/gcal/event";
 import { schema } from "@/server/db";
 import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient, type RawEvent } from "@/server/integrations/google";
 import {
@@ -103,6 +103,36 @@ class FakeCalendar implements CalendarClient {
     });
     return { items, nextSyncToken: `t${this.seq}` };
   }
+  /** The user's own events (in `others`). */
+  async getEvent(calendarId: string, eventId: string) {
+    this.calls.push(`get:${eventId}`);
+    this.maybeFail();
+    const e = this.others.get(calendarId)?.find((x) => x.id === eventId);
+    if (!e) throw new GoogleApiError(404, "Not Found");
+    return e;
+  }
+  async patchEvent(calendarId: string, eventId: string, patch: GcalEventPatch) {
+    this.calls.push(`patch:${eventId}`);
+    this.lastPatch = patch;
+    this.maybeFail();
+    const list = this.others.get(calendarId) ?? [];
+    const i = list.findIndex((x) => x.id === eventId);
+    if (i < 0) throw new GoogleApiError(404, "Not Found");
+    const clean = (t: Record<string, string | null>) => Object.fromEntries(Object.entries(t).filter(([, v]) => v !== null));
+    const e = list[i]!;
+    const etag = `"p${++this.seq}"`;
+    list[i] = {
+      ...e,
+      ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.start ? { start: clean(patch.start) } : {}),
+      ...(patch.end ? { end: clean(patch.end) } : {}),
+      etag,
+      updated: new Date().toISOString(),
+    };
+    return { id: eventId, etag };
+  }
+  lastPatch: GcalEventPatch | null = null;
   async insertEvent(calendarId: string, body: GcalEventBody) {
     this.calls.push("insert");
     this.maybeFail();
@@ -471,8 +501,8 @@ describe("suggestions from the user's own Google calendars", () => {
   it("offers single, upcoming events from the user's own calendars, without duplicates", async () => {
     expect(await refreshCalendarSuggestions(ctx)).toBeNull(); // not connected
     await connect();
-    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2 });
-    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2 });
+    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2, itemsUpdated: 0 });
+    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2, itemsUpdated: 0 });
     const list = await listCalendarSuggestions();
     expect(list.map((s) => s.title)).toEqual(["Oasis", "Gemini for Bharat: Challenge Day"]);
     expect(list[1]).toMatchObject({ calendarName: "Me", allDay: false, link: COMP.htmlLink });
@@ -524,7 +554,82 @@ describe("suggestions from the user's own Google calendars", () => {
       { id: comp.id, edits: { title: "Challenge submission", type: "task", date: "2026-11-28", time: "18:00", areaId: null, priority: 1 } },
       ctx,
     );
-    expect(item).toMatchObject({ type: "task", title: "Challenge submission", dueAt: ist("2026-11-28T18:00:00"), priority: 1, gcalSyncStatus: "none" });
+    expect(item).toMatchObject({ type: "task", title: "Challenge submission", dueAt: ist("2026-11-28T18:00:00"), priority: 1, gcalSyncStatus: "synced" });
+    // Edits made while adding go to the Google event too (a task is a short block at its deadline).
+    expect(fake.lastPatch).toEqual({
+      summary: "Challenge submission",
+      start: { date: null, dateTime: ist("2026-11-28T18:00:00").toISOString(), timeZone: "Asia/Kolkata" },
+      end: { date: null, dateTime: ist("2026-11-28T18:30:00").toISOString(), timeZone: "Asia/Kolkata" },
+    });
+    expect(fake.calls).not.toContain("insert");
+  });
+
+  const own = () => fake.others.get("primary@example.com")!.find((e) => e.id === "comp1")!;
+  const addComp = async () => {
+    await connect();
+    await refreshCalendarSuggestions(ctx);
+    const comp = (await listCalendarSuggestions()).find((s) => s.eventId === "comp1")!;
+    return addCalendarSuggestion({ id: comp.id }, ctx);
+  };
+
+  it("brings the event's description in as notes; adding as-is changes nothing in Google", async () => {
+    fake.others.set("primary@example.com", [{ ...COMP, description: "Round 1 on <b>Unstop</b><br>Team of 3" }]);
+    const item = await addComp();
+    expect(item.notes).toBe("Round 1 on Unstop\nTeam of 3");
+    expect(fake.calls.filter((c) => c.startsWith("patch:"))).toEqual([]);
+    await syncDirty({ now });
+    expect(fake.calls.filter((c) => c.startsWith("patch:"))).toEqual([]);
+  });
+
+  it("Orbit edits to title, time and notes go to the Google event; done and delete don't", async () => {
+    const item = await addComp();
+    fake.calls = [];
+    await updateItem({ id: item.id, title: "Challenge Day (finals)", startAt: ist("2026-11-29T11:00:00"), endAt: ist("2026-11-29T17:00:00") }, ctx);
+    expect(own()).toMatchObject({
+      summary: "Challenge Day (finals)",
+      start: { dateTime: ist("2026-11-29T11:00:00").toISOString(), timeZone: "Asia/Kolkata" },
+      end: { dateTime: ist("2026-11-29T17:00:00").toISOString(), timeZone: "Asia/Kolkata" },
+    });
+    expect(own().description).toBeUndefined(); // an empty note never touches the description
+    await updateItem({ id: item.id, notes: "Carry ID" }, ctx);
+    expect(fake.lastPatch).toEqual({ description: "Carry ID" });
+    expect((await row(item.id)).gcalSyncStatus).toBe("synced");
+
+    fake.calls = [];
+    await setStatus({ id: item.id, status: "done" }, ctx);
+    await deleteItem(item.id, ctx);
+    await syncDirty({ now });
+    expect(fake.calls.filter((c) => c.startsWith("patch:") || c === "delete" || c === "insert")).toEqual([]);
+    expect(own().summary).toBe("Challenge Day (finals)");
+  });
+
+  it("Google edits reach the item in the daily refresh, once, and aren't pushed back", async () => {
+    const item = await addComp();
+    const later = new Date(Date.now() + 60_000).toISOString();
+    fake.others.set("primary@example.com", [
+      { ...own(), summary: "Challenge Day (venue change)", start: { dateTime: "2026-11-28T12:00:00+05:30" }, end: { dateTime: "2026-11-28T20:00:00+05:30" }, description: "Hall B", etag: '"g2"', updated: later },
+    ]);
+    fake.calls = [];
+    expect(await refreshCalendarSuggestions(ctx)).toMatchObject({ itemsUpdated: 1 });
+    expect(await row(item.id)).toMatchObject({
+      title: "Challenge Day (venue change)",
+      startAt: ist("2026-11-28T12:00:00"),
+      endAt: ist("2026-11-28T20:00:00"),
+      notes: "Hall B",
+      gcalEtag: '"g2"',
+    });
+    await syncDirty({ now });
+    expect(await refreshCalendarSuggestions(ctx)).toMatchObject({ itemsUpdated: 0 });
+    expect(fake.calls.filter((c) => c.startsWith("patch:"))).toEqual([]);
+  });
+
+  it("an event deleted in Google stays deleted; the item keeps working", async () => {
+    const item = await addComp();
+    fake.others.set("primary@example.com", []);
+    fake.calls = [];
+    await updateItem({ id: item.id, title: "Challenge (offline now)" }, ctx);
+    expect(fake.calls).toEqual(["get:comp1"]);
+    expect(await row(item.id)).toMatchObject({ title: "Challenge (offline now)", gcalSyncStatus: "none" });
   });
 
   it("dismissed events stay dismissed; undo brings them back", async () => {

@@ -1,5 +1,5 @@
 import "server-only";
-import type { GcalEventBody } from "@/lib/gcal/event";
+import type { GcalEventBody, GcalEventPatch } from "@/lib/gcal/event";
 import type { GmailMessage } from "@/lib/gmail/message";
 
 /**
@@ -167,6 +167,7 @@ export type RawEvent = {
   etag?: string;
   status?: "confirmed" | "tentative" | "cancelled";
   summary?: string;
+  description?: string;
   updated?: string;
   htmlLink?: string;
   start?: EventTimeRaw;
@@ -182,8 +183,15 @@ export type ChangesPage = { items: RawEvent[]; nextPageToken?: string; nextSyncT
 export interface CalendarClient {
   /** Calendars with at least this access (default `writer`). */
   listCalendars(minAccessRole?: "reader" | "writer"): Promise<CalendarSummary[]>;
-  /** Expanded (single) events overlapping [timeMin, timeMax). */
-  listEvents(calendarId: string, range: { timeMin: Date; timeMax: Date }): Promise<RawEvent[]>;
+  /**
+   * With timeMax: expanded (single) events overlapping [timeMin, timeMax). Without: every
+   * event ending after timeMin, not expanded (a repeating event comes once, as its series).
+   */
+  listEvents(calendarId: string, range: { timeMin: Date; timeMax?: Date }): Promise<RawEvent[]>;
+  /** Throws GoogleApiError 404/410 when the event no longer exists. */
+  getEvent(calendarId: string, eventId: string): Promise<RawEvent>;
+  /** Changes only the given fields of an event Orbit didn't make (the user's own). */
+  patchEvent(calendarId: string, eventId: string, patch: GcalEventPatch): Promise<EventRef>;
   /**
    * One page of changes for incremental sync. Without a sync token: everything (the last
    * page carries the first token). Throws GoogleApiError 410 when the token has expired.
@@ -234,12 +242,11 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
     async listEvents(calendarId, range) {
       const out: RawEvent[] = [];
       let pageToken: string | undefined;
-      for (let page = 0; page < 4; page++) {
+      const expand = Boolean(range.timeMax);
+      for (let page = 0; page < (expand ? 4 : 20); page++) {
         const qs = new URLSearchParams({
           timeMin: range.timeMin.toISOString(),
-          timeMax: range.timeMax.toISOString(),
-          singleEvents: "true",
-          orderBy: "startTime",
+          ...(range.timeMax ? { timeMax: range.timeMax.toISOString(), singleEvents: "true", orderBy: "startTime" } : {}),
           maxResults: "250",
           ...(pageToken ? { pageToken } : {}),
         });
@@ -279,6 +286,13 @@ export function restCalendarClient(getAccessToken: () => Promise<string>): Calen
     },
     async insertEvent(calendarId, body) {
       const e = await call<EventRef>("POST", `${cal(calendarId)}/events`, body);
+      return { id: e.id, etag: e.etag };
+    },
+    async getEvent(calendarId, eventId) {
+      return call<RawEvent>("GET", `${cal(calendarId)}/events/${encodeURIComponent(eventId)}`);
+    },
+    async patchEvent(calendarId, eventId, patch) {
+      const e = await call<EventRef>("PATCH", `${cal(calendarId)}/events/${encodeURIComponent(eventId)}`, patch);
       return { id: e.id, etag: e.etag };
     },
     async updateEvent(calendarId, eventId, body) {
