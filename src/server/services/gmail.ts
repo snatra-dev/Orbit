@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-
 import { heuristicExtractor } from "@/lib/extract/heuristic";
 import { GMAIL_SCAN_QUERY, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { gmailThreadUrl, parseGmailMessage, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
+import { looksUseful } from "@/lib/extract/relevance";
 import { gmailFilterSchema } from "@/lib/validation/candidates";
 import { db, schema } from "../db";
 import { NotFoundError, ValidationError } from "../errors";
@@ -93,7 +94,9 @@ async function readMessages(refs: GmailMessageRef[], result: ScanResult, ctx: { 
       const email = parseGmailMessage(raw);
       if (!oldest || email.date < oldest) oldest = email.date;
       if (!labelsAllowReading(raw.labelIds ?? [])) continue;
-      // All mail lists every email the scan reads; the filters below only steer the date finder.
+      // Promotions/Social/Forums mail is kept only when it looks useful (src/lib/extract/relevance.ts).
+      if (!looksUseful(email, raw.labelIds ?? [])) continue;
+      // All mail lists every email the scan keeps; the filters below only steer the date finder.
       await saveEmail(raw, email);
       if (!shouldRead(email, filters)) continue;
       result.read++;

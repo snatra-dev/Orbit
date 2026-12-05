@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dedupeKey, findLikelyDuplicate, isLikelyDuplicate, titleSimilarity } from "@/lib/extract/duplicates";
+import { inNoisyCategory, looksUseful } from "@/lib/extract/relevance";
 import { GMAIL_SCAN_QUERY, isCampusSender, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { cleanSubject, extractHeuristic, suggestArea } from "@/lib/extract/heuristic";
 import { gmailThreadUrl, htmlToText, parseGmailMessage, type ParsedEmail } from "@/lib/gmail/message";
@@ -202,5 +203,33 @@ describe("filters", () => {
     expect(labelsAllowReading(["SPAM"])).toBe(false);
     expect(labelsAllowReading(["SENT"])).toBe(false);
     expect(GMAIL_SCAN_QUERY).toBe("-in:spam -in:trash -from:me");
+  });
+});
+
+describe("usefulness of Promotions/Social/Forums mail", () => {
+  const PROMO = ["INBOX", "CATEGORY_PROMOTIONS"];
+  const mail = (subject: string, text: string, fromEmail = "news@example.com") => ({ subject, text, fromEmail });
+
+  it("keeps mail outside those categories and anything from campus, whatever it says", () => {
+    expect(inNoisyCategory(["INBOX", "CATEGORY_UPDATES"])).toBe(false);
+    expect(looksUseful(mail("50% off everything", "Shop now!"), ["INBOX", "CATEGORY_UPDATES"])).toBe(true);
+    expect(looksUseful(mail("Snacks at your hostel doorstep", "Order now, free delivery", "someone@pilani.bits-pilani.ac.in"), PROMO)).toBe(true);
+  });
+
+  it("keeps courses, competitions and opportunities", () => {
+    expect(looksUseful(mail("150+ Hours of Free Self-Paced Courses Available for BITS Pilani Portal", "Explore MATLAB and Simulink training."), PROMO)).toBe(true);
+    expect(looksUseful(mail("[Big opportunity] Win INR 1 Million with SBI Life IdeationX 3.0", "Apply today. Register by 28 Nov."), PROMO)).toBe(true);
+    expect(looksUseful(mail("Trending opportunities you shouldn't miss!", "Apply Now!"), PROMO)).toBe(true);
+    expect(looksUseful(mail("Gemini for Bharat: one week to go", "Challenge Day is one week away: Saturday 12 December. Register on the website."), PROMO)).toBe(true);
+    expect(looksUseful(mail("Summer internship at Acme", "Applications close on 20 Dec."), ["CATEGORY_FORUMS"])).toBe(true);
+  });
+
+  it("drops sales, deals and social notifications", () => {
+    expect(looksUseful(mail("Mega Sale: up to 70% OFF", "Shop now. Limited time deal on headphones."), PROMO)).toBe(false);
+    expect(looksUseful(mail("Your order has shipped", "Track your delivery."), PROMO)).toBe(false);
+    expect(looksUseful(mail("Rahul liked your post", "See who else reacted to your update."), ["CATEGORY_SOCIAL"])).toBe(false);
+    expect(looksUseful(mail("Weekly digest", "Here's what happened this week."), PROMO)).toBe(false);
+    // A deal on a course is still mostly a deal.
+    expect(looksUseful(mail("Flat 60% off on our course bundle", "Sale ends tonight, buy now."), PROMO)).toBe(false);
   });
 });

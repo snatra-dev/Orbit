@@ -180,13 +180,16 @@ describe("Gmail scan", () => {
     expect(local(quiz.startAt)).toBe("2026-11-27 17:30");
   });
 
-  it("reads every Gmail category (the BITS inbox shows one list, without tabs)", async () => {
+  it("reads Promotions/Social/Forums mail and keeps only what looks useful", async () => {
     // Course announcements via Nalanda land in Forums; MathWorks/Unstop mail in Promotions.
     gmail.deliver(
       message("n1", "EEE U111: Revised Comprehensive exam", "The comprehensive exam will be held on 9 Dec 2026 at 9:30 AM.", "Prof via Nalanda <nalanda@pilani.bits-pilani.ac.in>", ["CATEGORY_FORUMS"]),
     );
-    gmail.deliver(message("f1", "IdeationX 3.0", "Register by 28 Nov 2026 to take part.", "Team Unstop <noreply@unstop.news>", ["INBOX", "CATEGORY_PROMOTIONS"]));
-    expect(await scanGmail(ctx)).toMatchObject({ messages: 2, read: 2, found: 2 });
+    gmail.deliver(
+      message("f1", "Win INR 1 Million with SBI Life IdeationX 3.0", "Apply today. Register by 28 Nov 2026 to take part.", "Team Unstop <noreply@unstop.news>", ["INBOX", "CATEGORY_PROMOTIONS"]),
+    );
+    gmail.deliver(PROMO); // a sale: dropped
+    expect(await scanGmail(ctx)).toMatchObject({ messages: 3, read: 2, found: 2 });
     expect((await listEmails()).map((e) => e.gmailMessageId).sort()).toEqual(["f1", "n1"]);
   });
 
@@ -399,11 +402,11 @@ describe("All mail", () => {
     gmail.deliver(unread(QUIZ)); // ignored by the date finder, still listed
     gmail.deliver(POSTER);
     gmail.deliver(HACK);
-    gmail.deliver(PROMO); // Promotions: read and listed too
+    gmail.deliver(PROMO); // a sale in Promotions: not kept
     gmail.deliver(SPAM); // spam: never read
     await scanGmail(ctx);
     const list = await listEmails();
-    expect(list).toHaveLength(4);
+    expect(list).toHaveLength(3);
     expect(list.at(-1)!.subject).toBe("Cultural night"); // the oldest
     const poster = list.find((e) => e.gmailMessageId === "poster")!;
     expect(poster).toMatchObject({
