@@ -92,7 +92,7 @@ async function readMessages(refs: GmailMessageRef[], result: ScanResult, ctx: { 
       const raw = await gmail.getMessage(ref.id);
       const email = parseGmailMessage(raw);
       if (!oldest || email.date < oldest) oldest = email.date;
-      if (!labelsAllowReading(raw.labelIds ?? [], email.fromEmail)) continue;
+      if (!labelsAllowReading(raw.labelIds ?? [])) continue;
       // All mail lists every email the scan reads; the filters below only steer the date finder.
       await saveEmail(raw, email);
       if (!shouldRead(email, filters)) continue;

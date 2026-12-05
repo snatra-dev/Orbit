@@ -194,17 +194,13 @@ describe("filters", () => {
     expect(shouldRead(e, [f("allow", "domain", "@bits-pilani.ac.in"), f("block", "sender", "news@clubs.bits-pilani.ac.in")])).toBe(false);
   });
 
-  it("reads campus senders from Gmail's noisy tabs; never spam, sent or trash", () => {
+  it("reads every Gmail category; never spam, sent or trash", () => {
     expect(isCampusSender("nalanda@pilani.bits-pilani.ac.in")).toBe(true);
-    expect(isCampusSender("x@bits-pilani.ac.in")).toBe(true);
     expect(isCampusSender("x@notbits-pilani.ac.in")).toBe(false);
-    expect(labelsAllowReading(["CATEGORY_FORUMS"], "nalanda@pilani.bits-pilani.ac.in")).toBe(true);
-    expect(labelsAllowReading(["CATEGORY_PROMOTIONS"], "deals@unstop.news")).toBe(false);
-    expect(labelsAllowReading(["INBOX", "CATEGORY_UPDATES"], "deals@unstop.news")).toBe(true);
-    expect(labelsAllowReading(["SPAM"], "x@pilani.bits-pilani.ac.in")).toBe(false);
-    // The search: campus mail from any tab, anything else outside the noisy tabs.
-    expect(GMAIL_SCAN_QUERY).toBe(
-      "{from:bits-pilani.ac.in (-category:promotions -category:social -category:forums)} -in:spam -in:trash -from:me",
-    );
+    expect(labelsAllowReading(["CATEGORY_FORUMS"])).toBe(true);
+    expect(labelsAllowReading(["INBOX", "CATEGORY_PROMOTIONS"])).toBe(true);
+    expect(labelsAllowReading(["SPAM"])).toBe(false);
+    expect(labelsAllowReading(["SENT"])).toBe(false);
+    expect(GMAIL_SCAN_QUERY).toBe("-in:spam -in:trash -from:me");
   });
 });

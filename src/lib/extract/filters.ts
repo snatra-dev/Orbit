@@ -3,8 +3,7 @@ import type { ParsedEmail } from "@/lib/gmail/message";
 
 /**
  * Settings → Gmail filters. Block always wins. If any allow filter exists, only mail matching
- * one is read; with no allow filters, everything not blocked is read (Gmail's Promotions,
- * Social and Forums tabs are skipped before this, except for campus senders).
+ * one is read; with no allow filters, everything not blocked is read.
  */
 export type GmailFilter = { kind: "allow" | "block"; matchType: "sender" | "domain" | "keyword"; value: string };
 
@@ -26,10 +25,11 @@ export function shouldRead(email: ParsedEmail, filters: readonly GmailFilter[]):
   return allows.length === 0 || allows.some((f) => matches(f, email));
 }
 
-const NOISY_TABS = ["promotions", "social", "forums"] as const;
-/** Gmail's labels for those tabs (history results carry labels, not the search query). */
-export const NOISY_TAB_LABELS = new Set(NOISY_TABS.map((t) => `CATEGORY_${t.toUpperCase()}`));
-/** Never read, whoever sent it. */
+/**
+ * Never read, whoever sent it. Gmail's Promotions/Social/Forums categories *are* read
+ * (2026-12-05): the BITS inbox shows one list without tabs, so skipping them hid mail the
+ * user sees in Gmail (e.g. MathWorks, Unstop).
+ */
 export const NEVER_READ_LABELS = new Set(["SENT", "DRAFT", "SPAM", "TRASH", "CHAT"]);
 
 export function isCampusSender(fromEmail: string): boolean {
@@ -38,13 +38,9 @@ export function isCampusSender(fromEmail: string): boolean {
 }
 
 /** Whether a message's Gmail labels let it be read (filters are applied separately). */
-export function labelsAllowReading(labelIds: readonly string[], fromEmail: string): boolean {
-  if (labelIds.some((l) => NEVER_READ_LABELS.has(l))) return false;
-  return !labelIds.some((l) => NOISY_TAB_LABELS.has(l)) || isCampusSender(fromEmail);
+export function labelsAllowReading(labelIds: readonly string[]): boolean {
+  return !labelIds.some((l) => NEVER_READ_LABELS.has(l));
 }
 
-/**
- * Gmail search used for scans: campus mail from any tab, everything else outside
- * Promotions/Social/Forums; never spam, trash or your own mail.
- */
-export const GMAIL_SCAN_QUERY = `{${CAMPUS_DOMAINS.map((d) => `from:${d}`).join(" ")} (${NOISY_TABS.map((t) => `-category:${t}`).join(" ")})} -in:spam -in:trash -from:me`;
+/** Gmail search used for scans: everything except spam, trash and your own mail. */
+export const GMAIL_SCAN_QUERY = "-in:spam -in:trash -from:me";
