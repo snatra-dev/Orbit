@@ -99,7 +99,7 @@ export const settings = pgTable(
 export const itemType = pgEnum("item_type", ["task", "event"]);
 export const itemStatus = pgEnum("item_status", ["todo", "in_progress", "done", "dropped"]);
 export const horizon = pgEnum("horizon", ["today", "week", "month", "long"]);
-export const itemSource = pgEnum("item_source", ["manual", "claude", "gmail"]);
+export const itemSource = pgEnum("item_source", ["manual", "claude", "gmail", "gcal"]);
 export const reminderMode = pgEnum("reminder_mode", ["auto", "custom", "daily_from", "off"]);
 export const syncStatus = pgEnum("sync_status", ["none", "synced", "pending", "error"]);
 
@@ -329,6 +329,35 @@ export const candidates = pgTable(
     ...timestamps,
   },
   (t) => [index("candidates_status_idx").on(t.status, t.createdAt)],
+).enableRLS();
+
+export const calendarSuggestionStatus = pgEnum("calendar_suggestion_status", ["pending", "added", "dismissed"]);
+
+/**
+ * Events the user put in their own Google calendars (not Orbit's), offered in the Inbox like
+ * Gmail suggestions (2026-12-06). Refreshed by the tick; nothing becomes an item until the
+ * user adds it. An added event becomes an item with source `gcal`, which Orbit never copies
+ * back to Google (it's already there).
+ */
+export const calendarSuggestions = pgTable(
+  "calendar_suggestions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    status: calendarSuggestionStatus("status").notNull().default("pending"),
+    /** `<calendar id>|<event id>`: one row per Google event. */
+    eventKey: text("event_key").notNull().unique(),
+    eventId: text("event_id").notNull(),
+    calendarName: text("calendar_name").notNull(),
+    title: text("title").notNull(),
+    startAt: timestamp("start_at", { withTimezone: true }).notNull(),
+    endAt: timestamp("end_at", { withTimezone: true }),
+    allDay: boolean("all_day").notNull().default(false),
+    link: text("link"),
+    itemId: uuid("item_id").references(() => items.id, { onDelete: "set null" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [index("calendar_suggestions_status_idx").on(t.status, t.startAt)],
 ).enableRLS();
 
 /**

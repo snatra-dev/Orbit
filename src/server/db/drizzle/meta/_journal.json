@@ -78,6 +78,13 @@
       "when": 1796295235429,
       "tag": "0010_mail_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796509832502,
+      "tag": "0011_calendar_suggestions",
+      "breakpoints": true
     }
   ]
 }

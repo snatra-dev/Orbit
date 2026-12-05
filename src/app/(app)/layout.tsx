@@ -6,6 +6,7 @@ import { ReconnectBanner } from "@/components/shell/reconnect-banner";
 import { Sidebar } from "@/components/shell/sidebar";
 import { requireUserOrRedirect } from "@/server/auth";
 import { listAreas } from "@/server/services/areas";
+import { countCalendarSuggestions } from "@/server/services/calendar-suggestions";
 import { countPending } from "@/server/services/candidates";
 import { getConnection } from "@/server/services/google";
 
@@ -16,7 +17,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
     listAreas(),
     getConnection("calendar"),
     getConnection("gmail"),
-    countPending(),
+    Promise.all([countPending(), countCalendarSuggestions()]).then(([a, b]) => a + b),
   ]);
   const areaSummaries = areas.map(({ id, name, slug, color, icon }) => ({ id, name, slug, color, icon }));
 

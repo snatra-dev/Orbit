@@ -2,6 +2,7 @@ import "server-only";
 import { and, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { db, schema } from "../db";
 import { pullCalendarChanges, syncDirty } from "./calendar-sync";
+import { refreshCalendarSuggestions } from "./calendar-suggestions";
 import { backfillEmails, scanGmailIfDue } from "./gmail";
 import { runDailyReminders } from "./reminders";
 import { materialiseAllSeries } from "./series";
@@ -53,11 +54,12 @@ export async function runTick(ctx: { now: Date }) {
   const series = await job(() => materialiseAllSeries(ctx));
   const pull = await job(() => pullCalendarChanges(ctx));
   const push = await job(() => syncDirty(ctx));
+  const calendarSuggestions = await job(() => refreshCalendarSuggestions(ctx));
   const reminders = await job(() => runDailyReminders(ctx));
   const purge = await job(() => purgeDeleted(ctx));
   // Last: it can be the slowest, and nothing above depends on it.
   const gmail = await job(() => scanGmailIfDue(ctx));
   // Older mail for All mail, only in ticks without a scan (Google's per-minute limit).
   const backfill = gmail.ok && gmail.result === null ? await job(() => backfillEmails(ctx)) : { ok: true as const, result: "skipped" };
-  return { at: ctx.now.toISOString(), series, pull, push, reminders, purge, gmail, backfill };
+  return { at: ctx.now.toISOString(), series, pull, push, calendarSuggestions, reminders, purge, gmail, backfill };
 }

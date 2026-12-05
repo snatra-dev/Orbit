@@ -5,6 +5,7 @@ import type { CandidateEditInput, EmailItemInput } from "@/lib/validation/candid
 import { requireUser } from "../auth";
 import { NotFoundError, UnauthorizedError, ValidationError } from "../errors";
 import { GoogleApiError, GoogleAuthRevokedError } from "../integrations/google";
+import * as calendarSuggestions from "../services/calendar-suggestions";
 import * as candidates from "../services/candidates";
 import * as gmail from "../services/gmail";
 import { disconnect } from "../services/google";
@@ -97,8 +98,30 @@ async function quiet<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
   }
 }
 
+/** Inbox → From Google Calendar. */
+export async function addCalendarSuggestionAction(id: string, edits?: CandidateEditInput) {
+  return run(async (ctx) => summary(await calendarSuggestions.addCalendarSuggestion({ id, edits }, ctx)));
+}
+
+export async function dismissCalendarSuggestionAction(id: string) {
+  return run((ctx) => calendarSuggestions.dismissCalendarSuggestion(id, ctx));
+}
+
+export async function restoreCalendarSuggestionAction(id: string) {
+  return run(async () => {
+    await calendarSuggestions.restoreCalendarSuggestion(id);
+    return null;
+  });
+}
+
+export async function dismissAllCalendarSuggestionsAction(ids: string[]) {
+  return run((ctx) => calendarSuggestions.dismissAllCalendarSuggestions(ids.slice(0, 500), ctx));
+}
+
 export async function scanGmailNowAction() {
   return run(async (ctx) => {
+    // "Scan now" also re-reads Google Calendar for new events (best effort).
+    await calendarSuggestions.refreshCalendarSuggestions(ctx).catch((error) => console.error("Calendar suggestions:", error));
     const result = await gmail.scanGmail(ctx);
     if (!result) throw new ValidationError("Gmail isn't connected. Connect it in Settings → Gmail.");
     return result;

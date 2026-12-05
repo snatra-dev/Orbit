@@ -18,6 +18,8 @@ export type SyncableItem = {
   allDay: boolean;
   rrule: string | null;
   deletedAt: Date | null;
+  /** `gcal` = added from the user's own Google calendar: it's already there, never copied. */
+  source?: string;
 };
 
 type EventTime = { date: string } | { dateTime: string; timeZone: string };
@@ -42,6 +44,7 @@ export const POPUP_MINUTES = { timed: 60, allDay: 15 * 60 } as const; // all-day
 /** Whether an item should have a calendar event at all. */
 export function isSyncable(item: SyncableItem): boolean {
   if (item.deletedAt || item.rrule) return false; // deleted, or a hidden series template
+  if (item.source === "gcal") return false; // came from Google Calendar: already there
   if (item.status === "dropped") return false;
   return Boolean(item.type === "task" ? item.dueAt : item.startAt);
 }

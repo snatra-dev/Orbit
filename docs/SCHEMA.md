@@ -13,7 +13,8 @@ The app is single-user, so there is no `user_id` on domain tables. (If that ever
 | `item_type` | `task`, `event` |
 | `item_status` | `todo`, `in_progress`, `done`, `dropped` |
 | `horizon` | `today`, `week`, `month`, `long` |
-| `item_source` | `manual`, `claude`, `gmail` |
+| `item_source` | `manual`, `claude`, `gmail`, `gcal` (0011: added from the user's Google Calendar; never pushed back to Google) |
+| `calendar_suggestion_status` | `pending`, `added`, `dismissed` |
 | `reminder_mode` | `auto`, `custom`, `daily_from`, `off` |
 | `sync_status` | `none`, `synced`, `pending`, `error` |
 | `candidate_status` | `pending`, `approved`, `rejected`, `merged` |
@@ -167,3 +168,6 @@ The Inbox's All mail list: one row per email the scan read. `gmail_message_id` (
 
 ### No email (migration `0008_no_email.sql`, 2026-12-03)
 Orbit never sends email. Dropped `candidates.digest_sent_at`, `settings.gmail_digest_enabled` and `settings.channel_email`. The `reminder_channel` enum still lists `email` (unused).
+
+### `calendar_suggestions` (migration `0011_calendar_suggestions.sql`, 2026-12-06)
+Events in the user's own Google calendars (not Orbit's calendar, not read-only ones like holidays), offered in the Inbox until Claude is connected. `event_key` (unique, `<calendarId>|<eventId>`), `event_id`, `calendar_name`, `title`, `start_at`, `end_at`, `all_day`, `link` (Google's htmlLink), `status` (`pending`/`added`/`dismissed`), `item_id` → `items` (set null), `resolved_at`. Index `(status, start_at)`. Pending rows follow Google (updated/deleted on refresh); added/dismissed rows are left alone so an event is never offered twice. Items made from one have `source = 'gcal'` and `source_ref = event_key`.

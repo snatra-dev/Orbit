@@ -8,6 +8,7 @@ import { addLocalDays, localDateOf, startOfLocalDate, type LocalDate } from "@/l
 import { db, schema } from "../db";
 import { GoogleApiError, GoogleAuthRevokedError, type CalendarClient, type RawEvent } from "../integrations/google";
 import { calendarClient, forgetCalendarEvents, getConnection, updateConnection, type Connection } from "./google";
+import { addedEventIds } from "./calendar-suggestions";
 import { getSettings } from "./settings";
 
 /**
@@ -361,7 +362,12 @@ export async function listGoogleEventsInRange(range: { from: LocalDate; to: Loca
         }
       }),
     );
-    const events = lists.flat().sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+    // Events added to Orbit from Google show as the Orbit item, not also greyed out.
+    const added = await addedEventIds();
+    const events = lists
+      .flat()
+      .filter((e) => !added.has(e.eventId))
+      .sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
     otherEventsCache.set(key, { at: Date.now(), events });
     return events;
   } catch (error) {

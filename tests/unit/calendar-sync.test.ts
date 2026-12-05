@@ -11,6 +11,14 @@ import {
   relinkCalendarEvents,
   syncDirty,
 } from "@/server/services/calendar-sync";
+import {
+  addCalendarSuggestion,
+  countCalendarSuggestions,
+  dismissCalendarSuggestion,
+  listCalendarSuggestions,
+  refreshCalendarSuggestions,
+  restoreCalendarSuggestion,
+} from "@/server/services/calendar-suggestions";
 import { forgetCalendarEvents } from "@/server/services/google";
 import type { ServiceContext } from "@/server/services/context";
 import { createItem, deleteItem, restoreItem, setStatus, updateItem } from "@/server/services/items";
@@ -150,6 +158,7 @@ afterAll(async () => {
   await testDb.close();
 });
 beforeEach(async () => {
+  await testDb.db.delete(schema.calendarSuggestions);
   await testDb.db.delete(schema.items);
   await testDb.db.delete(schema.googleConnections);
   await updateSettings({ gcalPopups: false, gcalImportEnabled: true, showGcalEvents: true });
@@ -434,5 +443,98 @@ describe("other Google events in the Calendar view", () => {
     await connect();
     await updateSettings({ showGcalEvents: false });
     expect(await listGoogleEventsInRange({ from: "2026-12-01", to: "2026-12-07" })).toEqual([]);
+  });
+});
+describe("suggestions from the user's own Google calendars", () => {
+  const timed = (id: string, summary: string, start: string, end: string, extra: Partial<RawEvent> = {}): RawEvent => ({
+    id,
+    status: "confirmed",
+    summary,
+    htmlLink: `https://calendar.google.com/event?eid=${id}`,
+    start: { dateTime: `${start}+05:30` },
+    end: { dateTime: `${end}+05:30` },
+    ...extra,
+  });
+  const COMP = timed("comp1", "Gemini for Bharat: Challenge Day", "2026-11-28T10:00:00", "2026-11-28T18:00:00");
+
+  beforeEach(() => {
+    fake.others.set("primary@example.com", [
+      COMP,
+      timed("class1", "DBMS lecture", "2026-11-20T09:00:00", "2026-11-20T10:00:00", { recurringEventId: "class" }), // timetable
+      timed("gone1", "Cancelled meetup", "2026-11-21T09:00:00", "2026-11-21T10:00:00", { status: "cancelled" }),
+      timed("past1", "Earlier today", "2026-11-19T07:00:00", "2026-11-19T08:00:00"), // over by 10:00
+      { id: "fest", status: "confirmed", summary: "Oasis", start: { date: "2026-11-19" }, end: { date: "2026-11-22" } }, // all-day, still on
+    ]);
+    fake.others.set("holidays", [{ id: "h1", summary: "Guru Nanak Jayanti", start: { date: "2026-11-24" }, end: { date: "2026-11-25" } }]);
+  });
+
+  it("offers single, upcoming events from the user's own calendars, without duplicates", async () => {
+    expect(await refreshCalendarSuggestions(ctx)).toBeNull(); // not connected
+    await connect();
+    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2 });
+    expect(await refreshCalendarSuggestions(ctx)).toEqual({ seen: 2, pending: 2 });
+    const list = await listCalendarSuggestions();
+    expect(list.map((s) => s.title)).toEqual(["Oasis", "Gemini for Bharat: Challenge Day"]);
+    expect(list[1]).toMatchObject({ calendarName: "Me", allDay: false, link: COMP.htmlLink });
+    // Orbit's own calendar and read-only ones (holidays) are never read.
+    expect(fake.calls.filter((c) => c.startsWith("list:"))).not.toContain("list:holidays");
+  });
+
+  it("follows edits and deletions in Google while waiting", async () => {
+    await connect();
+    await refreshCalendarSuggestions(ctx);
+    fake.others.set("primary@example.com", [{ ...COMP, summary: "Challenge Day (moved)", start: { dateTime: "2026-11-29T10:00:00+05:30" } }]);
+    await refreshCalendarSuggestions(ctx);
+    const list = await listCalendarSuggestions();
+    expect(list).toHaveLength(1); // Oasis is gone from Google
+    expect(list[0]).toMatchObject({ title: "Challenge Day (moved)", startAt: ist("2026-11-29T10:00:00") });
+  });
+
+  it("adding makes an Orbit item without a second copy in Google, and hides its greyed twin", async () => {
+    await connect();
+    await refreshCalendarSuggestions(ctx);
+    const comp = (await listCalendarSuggestions()).find((s) => s.eventId === "comp1")!;
+    fake.calls = [];
+    const item = await addCalendarSuggestion({ id: comp.id }, ctx);
+    expect(item).toMatchObject({
+      type: "event",
+      title: "Gemini for Bharat: Challenge Day",
+      source: "gcal",
+      startAt: ist("2026-11-28T10:00:00"),
+      endAt: ist("2026-11-28T18:00:00"),
+      gcalSyncStatus: "none",
+    });
+    expect(item.links).toEqual([{ url: COMP.htmlLink, label: "Google Calendar" }]);
+    expect(fake.calls).not.toContain("insert");
+    expect(await countCalendarSuggestions()).toBe(1);
+    await expect(addCalendarSuggestion({ id: comp.id }, ctx)).rejects.toThrow(/already added/);
+    // Still in Google, but the Calendar view shows the Orbit item instead of a greyed copy.
+    const greyed = await listGoogleEventsInRange({ from: "2026-11-27", to: "2026-11-29" });
+    expect(greyed.map((e) => e.eventId)).not.toContain("comp1");
+    // Refreshing doesn't offer it again.
+    await refreshCalendarSuggestions(ctx);
+    expect((await listCalendarSuggestions()).map((s) => s.eventId)).toEqual(["fest"]);
+  });
+
+  it("edit then add, as a deadline in an area", async () => {
+    await connect();
+    await refreshCalendarSuggestions(ctx);
+    const comp = (await listCalendarSuggestions()).find((s) => s.eventId === "comp1")!;
+    const item = await addCalendarSuggestion(
+      { id: comp.id, edits: { title: "Challenge submission", type: "task", date: "2026-11-28", time: "18:00", areaId: null, priority: 1 } },
+      ctx,
+    );
+    expect(item).toMatchObject({ type: "task", title: "Challenge submission", dueAt: ist("2026-11-28T18:00:00"), priority: 1, gcalSyncStatus: "none" });
+  });
+
+  it("dismissed events stay dismissed; undo brings them back", async () => {
+    await connect();
+    await refreshCalendarSuggestions(ctx);
+    const fest = (await listCalendarSuggestions()).find((s) => s.eventId === "fest")!;
+    await dismissCalendarSuggestion(fest.id, ctx);
+    await refreshCalendarSuggestions(ctx);
+    expect((await listCalendarSuggestions()).map((s) => s.eventId)).toEqual(["comp1"]);
+    await restoreCalendarSuggestion(fest.id);
+    expect(await countCalendarSuggestions()).toBe(2);
   });
 });

@@ -1,4 +1,4 @@
-import { addLocalDays, startOfLocalDate } from "@/lib/time";
+import { addLocalDays, localDateOf, startOfLocalDate } from "@/lib/time";
 
 /**
  * Pure rules for data coming *from* Google Calendar: edits to Orbit's own events (pull
@@ -67,6 +67,8 @@ export function itemPatchFromEvent(e: IncomingEvent, type: "task" | "event"): It
 /** Someone else's event (or the user's own, outside Orbit), shown greyed out. */
 export type ExternalEvent = {
   id: string;
+  /** Google's event id (`id` is made unique across calendars). */
+  eventId: string;
   title: string;
   calendar: string;
   link: string | null;
@@ -85,6 +87,7 @@ export function toExternalEvent(e: IncomingEvent, calendar: string): ExternalEve
   if (!t) return null;
   return {
     id: `${calendar}:${e.id}`,
+    eventId: e.id,
     title: e.summary?.trim() || "(busy)",
     calendar,
     link: e.htmlLink ?? null,
@@ -93,5 +96,43 @@ export function toExternalEvent(e: IncomingEvent, calendar: string): ExternalEve
     startAt: t.start,
     endAt: t.end,
     allDay: t.allDay,
+  };
+}
+
+/** An event from the user's own Google calendars, offered as an Inbox suggestion. */
+export type CalendarSuggestionInput = {
+  eventKey: string;
+  eventId: string;
+  calendarName: string;
+  title: string;
+  startAt: Date;
+  endAt: Date | null;
+  allDay: boolean;
+  link: string | null;
+};
+
+/**
+ * Which Google events become suggestions: single, confirmed events (not Orbit's own, not
+ * cancelled, not occurrences of a repeating event such as a class timetable) that haven't
+ * ended yet. Null otherwise.
+ */
+export function suggestionFromEvent(e: IncomingEvent & { recurringEventId?: string }, calendar: { id: string; name: string }, now: Date): CalendarSuggestionInput | null {
+  if (e.status === "cancelled") return null;
+  if (e.extendedProperties?.private?.orbitItemId) return null;
+  if (e.recurringEventId || e.recurrence?.length) return null;
+  const t = times(e);
+  if (!t) return null;
+  // An all-day event lasts until the end of its last day.
+  const endsAt = t.allDay ? startOfLocalDate(addLocalDays(localDateOf(t.end ?? t.start), 1)) : (t.end ?? t.start);
+  if (endsAt <= now) return null;
+  return {
+    eventKey: `${calendar.id}|${e.id}`,
+    eventId: e.id,
+    calendarName: calendar.name.slice(0, 200),
+    title: (e.summary?.trim() || "(No title)").slice(0, 300),
+    startAt: t.start,
+    endAt: t.end,
+    allDay: t.allDay,
+    link: e.htmlLink ?? null,
   };
 }
