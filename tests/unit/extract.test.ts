@@ -103,9 +103,42 @@ describe("heuristic extractor", () => {
     expect(at(c!.startAt)).toBe("2026-11-28 10:30");
   });
 
-  it("keeps at most three finds per email", () => {
-    const text = ["Quiz 1 on 23 Nov.", "Quiz 2 on 24 Nov.", "Quiz 3 on 25 Nov.", "Quiz 4 on 26 Nov."].join("\n");
-    expect(run(email("Quizzes", text))).toHaveLength(3);
+  it("keeps up to eight finds per email, in date order, named by the words before each date", () => {
+    const text = Array.from({ length: 10 }, (_, i) => `Quiz ${i + 1} on ${21 + i} Nov.`).join("\n");
+    const found = run(email("Quizzes", text));
+    expect(found).toHaveLength(8);
+    expect(found.slice(0, 2).map((c) => c.title)).toEqual(["Quizzes — Quiz 1", "Quizzes — Quiz 2"]);
+  });
+
+  // A real call for papers (2026-12-08): "Feb 5–7" lost its range and "Dec 20" was read as 2020.
+  it("finds every important date in a call for papers, each named", () => {
+    const sent = new Date("2026-12-08T08:58:25Z");
+    const subject = "Call for Papers: ISDD 2027, International Seminar on Digital Dreamscapes (Feb 5–7, 2027) | Submission deadline: Dec 20";
+    const text = [
+      "Dear all,",
+      "Important dates:",
+      "Abstract submission: Dec 20, 2026",
+      "Notification of acceptance: 5 January 2027",
+      "Full paper submission – Jan 15",
+      "Camera ready: 25 Jan 2027",
+      "Regards, ISDD team, 8 Dec 2026",
+    ].join("\n");
+    const found = extractHeuristic(email(subject, text, { date: sent }), { now: sent, areaSlugs: AREAS });
+    expect(found.map((c) => [c.type, at(c.dueAt ?? c.startAt)!.slice(0, 10), c.title.split(" — ")[1]])).toEqual([
+      ["task", "2026-12-20", "Submission deadline"],
+      ["event", "2027-01-05", "Results"],
+      ["task", "2027-01-15", "Full paper submission"],
+      ["task", "2027-01-25", "Camera ready"],
+      ["event", "2027-02-05", "Event"],
+    ]);
+    expect(at(found[4]!.endAt)).toBe("2027-02-07 00:00");
+  });
+
+  it("reads 'Dec 20' as a day, not the year 2020, and 'Feb 5–7' as a range", () => {
+    const [c] = run(email("Fee payment", "Pay the fee by Dec 2."));
+    expect(at(c!.dueAt)).toBe("2026-12-02 00:00");
+    const [w] = run(email("Workshop", "The workshop runs Nov 27–28."));
+    expect([at(w!.startAt), at(w!.endAt)]).toEqual(["2026-11-27 00:00", "2026-11-28 00:00"]);
   });
 });
 

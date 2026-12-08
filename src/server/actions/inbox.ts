@@ -36,17 +36,22 @@ export async function approveCandidateAction(id: string, edits?: CandidateEditIn
   return run(async (ctx) => summary(await candidates.approveCandidate({ id, edits }, ctx)));
 }
 
+/** "Add all": several suggestions from one email, each with its own edits. */
+export async function approveCandidatesAction(list: { id: string; edits?: CandidateEditInput }[]) {
+  return run(async (ctx) => (await candidates.approveCandidates(list, ctx)).map(summary));
+}
+
 export async function mergeCandidateAction(id: string, itemId: string) {
   return run(async (ctx) => summary(await candidates.mergeCandidate({ id, itemId }, ctx)));
 }
 
 /** All mail → "Add to Orbit": the prefilled form, then the save. */
 export async function emailDraftAction(messageId: string) {
-  return quiet(() => candidates.emailDraft(messageId));
+  return quiet(() => candidates.emailDraft(messageId, { now: new Date() }));
 }
 
-export async function addFromEmailAction(messageId: string, fields: EmailItemInput) {
-  return run(async (ctx) => summary(await candidates.addFromEmail({ messageId, fields }, ctx)));
+export async function addFromEmailAction(messageId: string, fields: EmailItemInput[]) {
+  return run(async (ctx) => (await candidates.addFromEmail({ messageId, fields }, ctx)).map(summary));
 }
 
 export async function rejectCandidateAction(id: string) {

@@ -45,6 +45,26 @@ test("Review inbox: approve, edit then approve, dismiss with undo", async ({ pag
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: `HackBITS signup (${p})` })).toBeVisible();
 });
 
+test("Several dates from one email: edit each card, then Add all", async ({ page }, testInfo) => {
+  const p = testInfo.project.name;
+  await page.goto("/inbox");
+  await page.waitForLoadState("networkidle");
+  const group = page.getByRole("region", { name: /2 dates from “Call for Papers: ISDD”/ }).filter({ hasText: `CFP abstract (${p})` });
+  await expect(group).toBeVisible();
+  // Every card in the group starts with its fields open.
+  const seminar = group.getByRole("listitem").filter({ hasText: "International Seminar (Feb 5–7)" });
+  await seminar.getByLabel("Title").fill(`ISDD seminar (${p})`);
+  await seminar.getByLabel("Priority").selectOption("1");
+  await group.getByRole("button", { name: "Add all (2)" }).first().click();
+  await expect(page.getByText(/Added 2 items from “Call for Papers: ISDD”/)).toBeVisible();
+  await expect(group).toHaveCount(0);
+
+  await page.goto(`/list?q=${encodeURIComponent(`(${p})`)}`);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("listitem").filter({ hasText: `CFP abstract (${p})` })).toBeVisible();
+  await expect(main.getByRole("listitem").filter({ hasText: `ISDD seminar (${p})` })).toBeVisible();
+});
+
 test("All mail: every email, unread first in bold, with what Orbit can't show", async ({ page }, testInfo) => {
   const p = testInfo.project.name;
   await page.goto("/inbox");

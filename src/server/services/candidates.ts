@@ -10,6 +10,7 @@ import { NotFoundError, ValidationError } from "../errors";
 import { listAreas } from "./areas";
 import type { ServiceContext } from "./context";
 import { getConnection } from "./google";
+import { findDatesInEmail } from "./gmail";
 import { createItem, getItem, listItems, updateItem, type ItemView } from "./items";
 
 /**
@@ -237,6 +238,27 @@ export async function approveCandidate(
 }
 
 /**
+ * "Add all" for one email's suggestions, each as-is or with its own edits. Every one is
+ * checked before any is added, so a mistake in one card adds nothing.
+ */
+export async function approveCandidates(
+  list: readonly { id: string; edits?: CandidateEditInput }[],
+  ctx: ServiceContext,
+): Promise<ItemView[]> {
+  if (list.length === 0) throw new ValidationError("Nothing to add");
+  if (list.length > 20) throw new ValidationError("Add at most 20 at once");
+  for (const entry of list) {
+    const c = await getPending(entry.id);
+    if (!entry.edits) continue;
+    const parsed = candidateEditSchema.safeParse(entry.edits);
+    if (!parsed.success) throw new ValidationError(`“${entry.edits.title || c.title}”: ${parsed.error.issues[0]?.message ?? "check the details"}`);
+  }
+  const added: ItemView[] = [];
+  for (const entry of list) added.push(await approveCandidate(entry, ctx));
+  return added;
+}
+
+/**
  * "This email is about an item I already have": adds the email link and snippet to the item.
  * The item keeps its own date, unless it has none (then it takes the email's).
  */
@@ -272,15 +294,8 @@ async function getEmail(messageId: string) {
   return row;
 }
 
-export async function emailDraft(messageId: string): Promise<EmailDraft> {
-  const email = await getEmail(messageId);
-  const [c] = await db()
-    .select()
-    .from(candidates)
-    .where(and(eq(candidates.gmailMessageId, messageId), eq(candidates.status, "pending")))
-    .orderBy(asc(sql`coalesce(${candidates.dueAt}, ${candidates.startAt})`))
-    .limit(1);
-  if (!c) return { title: email.subject.slice(0, 300) || "(no subject)", type: "task", date: "", time: "", endTime: "", areaId: null, priority: 2, fromSuggestion: false };
+type DraftSource = Pick<CandidateRow, "title" | "type" | "dueAt" | "startAt" | "endAt" | "allDay"> & { areaId: string | null };
+function toDraft(c: DraftSource, fromSuggestion: boolean): EmailDraft {
   const when = at(c);
   const local = when ? localParts(when) : null;
   return {
@@ -289,34 +304,73 @@ export async function emailDraft(messageId: string): Promise<EmailDraft> {
     date: local?.date ?? "",
     time: c.allDay || !local ? "" : local.time,
     endTime: c.endAt && !c.allDay ? localParts(c.endAt).time : "",
-    areaId: c.suggestedAreaId,
+    areaId: c.areaId,
     priority: 2,
-    fromSuggestion: true,
+    fromSuggestion,
   };
 }
 
 /**
- * Creates an item from an email the user is reading (through the items service, so a dated
- * one gets its calendar event and reminders). Suggestions waiting for the same email are
- * marked approved, so they don't stay in Suggestions too.
+ * The add form's cards: one per date in the email — the ones waiting in Suggestions plus any
+ * others the extractor finds reading the whole email now (user, 2026-12-08). An email with
+ * no date gives one card titled with its subject.
  */
-export async function addFromEmail(input: { messageId: string; fields: EmailItemInput }, ctx: ServiceContext): Promise<ItemView> {
+export async function emailDraft(messageId: string, ctx: Pick<ServiceContext, "now"> = { now: new Date() }): Promise<EmailDraft[]> {
+  const email = await getEmail(messageId);
+  const waiting = await db()
+    .select()
+    .from(candidates)
+    .where(and(eq(candidates.gmailMessageId, messageId), eq(candidates.status, "pending")))
+    .orderBy(asc(sql`coalesce(${candidates.dueAt}, ${candidates.startAt})`));
+  const drafts = waiting.map((c) => toDraft({ ...c, areaId: c.suggestedAreaId }, true));
+  const areaBySlug = new Map((await listAreas()).map((a) => [a.slug, a.id]));
+  const key = (d: EmailDraft) => `${d.type}|${d.date}`;
+  const have = new Set(drafts.map(key));
+  for (const f of await findDatesInEmail(messageId, ctx)) {
+    const d = toDraft({ ...f, areaId: (f.areaSlug && areaBySlug.get(f.areaSlug)) || null }, true);
+    if (have.has(key(d))) continue;
+    have.add(key(d));
+    drafts.push(d);
+  }
+  if (drafts.length === 0) {
+    return [{ title: email.subject.slice(0, 300) || "(no subject)", type: "task", date: "", time: "", endTime: "", areaId: null, priority: 2, fromSuggestion: false }];
+  }
+  return drafts.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+}
+
+/**
+ * Creates one item per card from an email the user is reading ("Add all"; through the items
+ * service, so dated ones get their calendar event and reminders). Every card is checked
+ * before any is added. Suggestions waiting for the same email are marked approved, so they
+ * don't stay in Suggestions too.
+ */
+export async function addFromEmail(input: { messageId: string; fields: readonly EmailItemInput[] }, ctx: ServiceContext): Promise<ItemView[]> {
   const email = await getEmail(input.messageId);
-  const parsed = emailItemSchema.safeParse(input.fields);
-  if (!parsed.success) throw new ValidationError(parsed.error.issues[0]?.message ?? "Check the details");
+  if (input.fields.length === 0) throw new ValidationError("Nothing to add");
+  if (input.fields.length > 20) throw new ValidationError("Add at most 20 at once");
+  const valid = input.fields.map((f, i) => {
+    const parsed = emailItemSchema.safeParse(f);
+    if (parsed.success) return parsed.data;
+    const message = parsed.error.issues[0]?.message ?? "check the details";
+    throw new ValidationError(input.fields.length > 1 ? `“${f.title || `Card ${i + 1}`}”: ${message}` : message);
+  });
   const account = (await getConnection("gmail"))?.googleEmail ?? null;
   const url = gmailThreadUrl(email.gmailThreadId, account);
   const from = email.fromName && email.fromName !== email.fromEmail ? `${email.fromName} <${email.fromEmail}>` : email.fromEmail;
-  const item = await createItem(
-    { ...parsed.data, notes: `From email “${email.subject}” — ${from}`, links: [{ url, label: "Email" }] },
-    { now: ctx.now, source: "gmail" },
-  );
-  await db().update(items).set({ sourceRef: email.gmailMessageId }).where(eq(items.id, item.id));
+  const added: ItemView[] = [];
+  for (const fields of valid) {
+    const item = await createItem(
+      { ...fields, notes: `From email “${email.subject}” — ${from}`, links: [{ url, label: "Email" }] },
+      { now: ctx.now, source: "gmail" },
+    );
+    await db().update(items).set({ sourceRef: email.gmailMessageId }).where(eq(items.id, item.id));
+    added.push(await getItem(item.id, ctx));
+  }
   await db()
     .update(candidates)
-    .set({ status: "approved", itemId: item.id, resolvedAt: ctx.now })
+    .set({ status: "approved", itemId: added[0]!.id, resolvedAt: ctx.now })
     .where(and(eq(candidates.gmailMessageId, email.gmailMessageId), eq(candidates.status, "pending")));
-  return getItem(item.id, ctx);
+  return added;
 }
 
 export async function rejectCandidate(id: string, ctx: Pick<ServiceContext, "now">) {

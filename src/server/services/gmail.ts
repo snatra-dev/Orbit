@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, inArray, lt, notInArray, or } from "drizzle-orm";
 import { heuristicExtractor } from "@/lib/extract/heuristic";
+import type { ExtractedCandidate } from "@/lib/extract/types";
 import { GMAIL_SCAN_QUERY, isCampusSender, labelsAllowReading, shouldRead, type GmailFilter } from "@/lib/extract/filters";
 import { gmailThreadUrl, parseGmailMessage, searchableSubject, summariseGmailMessage, type GmailMessage, type ParsedEmail } from "@/lib/gmail/message";
 import { looksUseful } from "@/lib/extract/relevance";
@@ -310,6 +311,22 @@ async function fetchFullEmail(messageId: string): Promise<FullEmail> {
   }
   const email = parseGmailMessage(message, { keepQuoted: true });
   return { subject: email.subject, from: email.from, date: email.date.toISOString(), text: email.text };
+}
+
+/**
+ * Every date the free extractor finds in one stored email, read fresh from Gmail (All mail →
+ * Add to Orbit). Best effort: no Gmail, a missing email or any error gives [].
+ */
+export async function findDatesInEmail(messageId: string, ctx: { now: Date }): Promise<ExtractedCandidate[]> {
+  try {
+    if (!(await getConnection("gmail"))) return [];
+    const email = parseGmailMessage(await gmailClient().getMessage(messageId));
+    const areaSlugs = (await listAreas()).map((a) => a.slug);
+    return await heuristicExtractor.extract(email, { now: ctx.now, areaSlugs });
+  } catch (error) {
+    console.error("Couldn't read the email for dates:", error);
+    return [];
+  }
 }
 
 /**

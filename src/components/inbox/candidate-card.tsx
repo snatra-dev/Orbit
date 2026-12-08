@@ -1,7 +1,8 @@
 "use client";
 
 import { CalendarClock, Check, ExternalLink, GitMerge, Loader2, Mail, Pencil, X } from "lucide-react";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import type { CandidateEditInput } from "@/lib/validation/candidates";
 import { toast } from "sonner";
 import { AreaIcon } from "@/components/area-icon";
 import { fieldClass } from "@/components/items/item-form";
@@ -61,10 +62,34 @@ function sentAgo(iso: string) {
   return fmtDay(iso);
 }
 
-export function CandidateCard({ c, areas, items }: { c: CandidateCardData; areas: AreaOption[]; items: ItemOption[] }) {
+/** Set when the card is one of several dates from the same email (see CandidateGroup). */
+export type CandidateGroupHooks = {
+  /** The card's current edits for "Add all" (undefined = add as found). */
+  register: (id: string, edits: (() => CandidateEditInput | undefined) | null) => void;
+  onGone: (id: string, gone: boolean) => void;
+};
+
+export function CandidateCard({
+  c,
+  areas,
+  items,
+  group,
+  editing = false,
+}: {
+  c: CandidateCardData;
+  areas: AreaOption[];
+  items: ItemOption[];
+  group?: CandidateGroupHooks;
+  /** Start with the edit fields open (cards in a group). */
+  editing?: boolean;
+}) {
   const [pending, startTransition] = useTransition();
-  const [mode, setMode] = useState<"view" | "edit" | "merge">("view");
-  const [gone, setGone] = useState(false);
+  const [mode, setMode] = useState<"view" | "edit" | "merge">(editing ? "edit" : "view");
+  const [gone, setGoneState] = useState(false);
+  const setGone = (value: boolean) => {
+    setGoneState(value);
+    group?.onGone(c.id, value);
+  };
   const local = c.at ? localParts(new Date(c.at)) : null;
   const [form, setForm] = useState({
     title: c.title,
@@ -76,6 +101,16 @@ export function CandidateCard({ c, areas, items }: { c: CandidateCardData; areas
     priority: 2,
   });
   const [mergeInto, setMergeInto] = useState(c.duplicateOf?.id ?? "");
+  // "Add all" reads this card's fields as they are when it's pressed.
+  const latest = useRef<() => CandidateEditInput | undefined>(() => undefined);
+  useEffect(() => {
+    latest.current = () => (mode === "edit" ? { ...form, areaId: form.areaId || null } : undefined);
+  });
+  useEffect(() => {
+    if (!group) return;
+    group.register(c.id, () => latest.current());
+    return () => group.register(c.id, null);
+  }, [group, c.id]);
   const conf = confidenceLabel(c.confidence);
 
   const done = (message: string, undo?: () => void) => {
@@ -196,13 +231,23 @@ export function CandidateCard({ c, areas, items }: { c: CandidateCardData; areas
           </>
         ) : (
           <>
-            <Button disabled={pending || (mode === "merge" && !mergeInto)} onClick={() => (mode === "edit" ? approve(true) : merge())}>
+            <Button
+              variant={group && mode === "edit" ? "outline" : "default"}
+              disabled={pending || (mode === "merge" && !mergeInto)}
+              onClick={() => (mode === "edit" ? approve(true) : merge())}
+            >
               {pending ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />}
-              {mode === "edit" ? "Save and approve" : "Merge"}
+              {mode === "merge" ? "Merge" : group ? "Add just this one" : "Save and approve"}
             </Button>
-            <Button variant="ghost" disabled={pending} onClick={() => setMode("view")}>
-              Cancel
-            </Button>
+            {group && mode === "edit" ? (
+              <Button variant="ghost" className="ml-auto text-muted-foreground" disabled={pending} onClick={reject}>
+                <X aria-hidden /> Dismiss
+              </Button>
+            ) : (
+              <Button variant="ghost" disabled={pending} onClick={() => setMode("view")}>
+                Cancel
+              </Button>
+            )}
           </>
         )}
       </div>

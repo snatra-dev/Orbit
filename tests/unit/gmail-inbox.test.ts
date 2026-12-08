@@ -7,6 +7,7 @@ import { GoogleApiError, type GmailClient } from "@/server/integrations/google";
 import {
   addFromEmail,
   approveCandidate,
+  approveCandidates,
   countPending,
   emailDraft,
   listCandidates,
@@ -438,13 +439,15 @@ describe("All mail", () => {
   it("Add to Orbit starts from the date found in the email, and clears its suggestion", async () => {
     gmail.deliver(HACK);
     await scanGmail(ctx);
-    const draft = await emailDraft("h1");
+    const drafts = await emailDraft("h1", ctx);
+    expect(drafts).toHaveLength(1); // the waiting suggestion; reading the email again finds the same date
+    const [draft] = drafts;
     expect(draft).toMatchObject({ type: "task", date: "2026-11-30", time: "23:59", fromSuggestion: true });
-    const item = await addFromEmail({ messageId: "h1", fields: { ...draft, title: "HackBITS registration", priority: 1 } }, ctx);
+    const [item] = await addFromEmail({ messageId: "h1", fields: [{ ...draft!, title: "HackBITS registration", priority: 1 }] }, ctx);
     expect(item).toMatchObject({ title: "HackBITS registration", type: "task", priority: 1, source: "gmail", sourceRef: "h1" });
-    expect(local(item.dueAt)).toBe("2026-11-30 23:59");
-    expect(item.links).toEqual([{ url: (await listEmails())[0]!.gmailUrl, label: "Email" }]);
-    expect(item.notes).toContain("HackBITS registrations open");
+    expect(local(item!.dueAt)).toBe("2026-11-30 23:59");
+    expect(item!.links).toEqual([{ url: (await listEmails())[0]!.gmailUrl, label: "Email" }]);
+    expect(item!.notes).toContain("HackBITS registrations open");
     expect(await countPending()).toBe(0);
     expect((await listEmails())[0]).toMatchObject({ hasSuggestion: false });
   });
@@ -452,18 +455,67 @@ describe("All mail", () => {
   it("Add to Orbit works for an email without a date: an undated task, or an event once given a date", async () => {
     gmail.deliver(POSTER);
     await scanGmail(ctx);
-    const draft = await emailDraft("poster");
+    const [draft, ...more] = await emailDraft("poster", ctx);
+    expect(more).toEqual([]);
     expect(draft).toMatchObject({ title: "Cultural night", type: "task", date: "", time: "", areaId: null, fromSuggestion: false });
-    const task = await addFromEmail({ messageId: "poster", fields: draft }, ctx);
+    const [task] = await addFromEmail({ messageId: "poster", fields: [draft!] }, ctx);
     expect(task).toMatchObject({ title: "Cultural night", dueAt: null, startAt: null, allDay: false });
 
-    await expect(addFromEmail({ messageId: "poster", fields: { ...draft, type: "event" } }, ctx)).rejects.toThrow(/event needs a date/);
-    const event = await addFromEmail(
-      { messageId: "poster", fields: { ...draft, type: "event", date: "2026-11-28", time: "19:00", endTime: "22:00" } },
+    await expect(addFromEmail({ messageId: "poster", fields: [{ ...draft!, type: "event" }] }, ctx)).rejects.toThrow(/event needs a date/);
+    const [event] = await addFromEmail(
+      { messageId: "poster", fields: [{ ...draft!, type: "event", date: "2026-11-28", time: "19:00", endTime: "22:00" }] },
       ctx,
     );
-    expect([local(event.startAt), local(event.endAt)]).toEqual(["2026-11-28 19:00", "2026-11-28 22:00"]);
-    await expect(emailDraft("nope")).rejects.toThrow(/isn't in Orbit/);
+    expect([local(event!.startAt), local(event!.endAt)]).toEqual(["2026-11-28 19:00", "2026-11-28 22:00"]);
+    await expect(emailDraft("nope", ctx)).rejects.toThrow(/isn't in Orbit/);
+  });
+
+  const CFP = message(
+    "cfp",
+    "Call for Papers: ISDD 2027 (Feb 5–7, 2027)",
+    "Important dates:\nAbstract submission: Dec 20, 2026\nFull paper submission – Jan 15\nCamera ready: 25 Jan 2027",
+    "ISDD <isdd@pilani.bits-pilani.ac.in>",
+  );
+
+  it("several dates in one email: a card each in Add to Orbit, added together", async () => {
+    gmail.deliver(CFP);
+    await scanGmail(ctx);
+    const drafts = await emailDraft("cfp", ctx);
+    expect(drafts.map((d) => [d.type, d.date])).toEqual([
+      ["task", "2026-12-20"],
+      ["task", "2027-01-15"],
+      ["task", "2027-01-25"],
+      ["event", "2027-02-05"],
+    ]);
+    // Each card edited on its own; one removed; all added in one go.
+    const fields = drafts.slice(0, 3).map((d, i) => ({ ...d, title: `ISDD step ${i + 1}`, priority: i + 1 }));
+    // A mistake in any card adds nothing.
+    await expect(addFromEmail({ messageId: "cfp", fields: [...fields, { ...drafts[3]!, date: "" }] }, ctx)).rejects.toThrow(/event needs a date/);
+    expect(await countPending()).toBe(4);
+    const added = await addFromEmail({ messageId: "cfp", fields }, ctx);
+    expect(added.map((i) => [i.title, i.priority, local(i.dueAt)])).toEqual([
+      ["ISDD step 1", 1, "2026-12-20 00:00"],
+      ["ISDD step 2", 2, "2027-01-15 00:00"],
+      ["ISDD step 3", 3, "2027-01-25 00:00"],
+    ]);
+    expect(await countPending()).toBe(0);
+  });
+
+  it("Add all in Suggestions: each card as found or with its own edits", async () => {
+    gmail.deliver(CFP);
+    await scanGmail(ctx);
+    const found = await listCandidates();
+    expect(found).toHaveLength(4);
+    const [abstract, paper, ...rest] = found;
+    await expect(approveCandidates([{ id: abstract!.id }, { id: paper!.id, edits: { title: "Full paper", type: "event", date: "", areaId: null } }], ctx)).rejects.toThrow(/Full paper/);
+    expect(await countPending()).toBe(4); // nothing added
+    const items = await approveCandidates(
+      [{ id: abstract!.id }, { id: paper!.id, edits: { title: "Full paper", type: "task", date: "2027-01-14", time: "23:59", areaId: null, priority: 1 } }, ...rest.map((c) => ({ id: c.id }))],
+      ctx,
+    );
+    expect(items.map((i) => i.title)).toEqual([abstract!.title, "Full paper", rest[0]!.title, rest[1]!.title]);
+    expect(local(items[1]!.dueAt)).toBe("2027-01-14 23:59");
+    expect(await countPending()).toBe(0);
   });
 
   it("opening an email marks it read in Orbit and in Gmail; Mark unread puts it back", async () => {

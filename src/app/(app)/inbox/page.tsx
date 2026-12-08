@@ -9,6 +9,7 @@ import {
   CandidateCard,
   type CandidateCardData,
 } from "@/components/inbox/candidate-card";
+import { CandidateGroup } from "@/components/inbox/candidate-group";
 import { MailList } from "@/components/inbox/mail-list";
 import { ScanButton } from "@/components/inbox/scan-button";
 import { EmptyState, Page } from "@/components/page";
@@ -61,6 +62,14 @@ function toCard(c: CandidateView): CandidateCardData {
         }
       : null,
   };
+}
+
+/** Suggestions from the same email side by side (in date order), for "Add all". */
+function byEmail(rows: CandidateView[]): CandidateView[][] {
+  const groups = new Map<string, CandidateView[]>();
+  for (const c of rows)
+    groups.set(c.gmailMessageId, [...(groups.get(c.gmailMessageId) ?? []), c]);
+  return [...groups.values()];
 }
 
 const toCalendarCard = (s: CalendarSuggestionRow): CalendarSuggestionData => ({
@@ -216,16 +225,26 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
               From your email ({pending.length})
             </h2>
           ) : null}
-          <ul className="space-y-3">
-            {pending.map((c) => (
-              <CandidateCard
-                key={c.id}
-                c={toCard(c)}
-                areas={areaOptions}
-                items={itemOptions}
-              />
-            ))}
-          </ul>
+          <div className="space-y-3">
+            {byEmail(pending).map((group) =>
+              group.length > 1 ? (
+                <CandidateGroup
+                  key={group[0]!.gmailMessageId}
+                  cards={group.map(toCard)}
+                  areas={areaOptions}
+                  items={itemOptions}
+                />
+              ) : (
+                <ul key={group[0]!.id}>
+                  <CandidateCard
+                    c={toCard(group[0]!)}
+                    areas={areaOptions}
+                    items={itemOptions}
+                  />
+                </ul>
+              ),
+            )}
+          </div>
         </>
       )}
     </Page>

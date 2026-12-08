@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 3000
+    },
+    {
+      "name": "orbit-e2e",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["tsx", "e2e/server.ts"],
+      "port": 3100
     }
   ]
 }

@@ -140,6 +140,34 @@ async function seedReviewInbox(db: ReturnType<typeof drizzle<typeof schema>>) {
         emailSubject: "Weekly newsletter",
         dedupeKey: `e2e-news-${project}`,
       },
+      // Several dates from one email (Suggestions → Add all).
+      ...[`m-cfp-${project}`].flatMap((id, n) => [
+        {
+          ...base,
+          type: "task" as const,
+          title: `${n ? "Paper" : "CFP"} abstract (${project})`,
+          dueAt: day(12, 0, 0),
+          allDay: true,
+          confidence: 0.8,
+          snippet: "Abstract submission: 20 Dec",
+          gmailMessageId: id,
+          emailSubject: n ? `Dates inside (${project})` : "Call for Papers: ISDD",
+          dedupeKey: `e2e-${id}-a`,
+        },
+        {
+          ...base,
+          type: "event" as const,
+          title: `${n ? "Paper" : "CFP"} seminar (${project})`,
+          startAt: day(30, 0, 0),
+          endAt: day(32, 0, 0),
+          allDay: true,
+          confidence: 0.6,
+          snippet: "International Seminar (Feb 5–7)",
+          gmailMessageId: id,
+          emailSubject: n ? `Dates inside (${project})` : "Call for Papers: ISDD",
+          dedupeKey: `e2e-${id}-b`,
+        },
+      ]),
     ]);
     // All mail: an unread poster with a PDF, and a read email a date was found in.
     const mail = { gmailThreadId: "thread-e2e", fromEmail: "prof@pilani.bits-pilani.ac.in" };

@@ -5,26 +5,34 @@ import type { ExtractedCandidate, Extractor } from "./types";
 
 /**
  * The free default extractor: keyword rules + chrono-node dates (India time, day-first).
- * It looks only at sentences that contain a keyword, so a date in a signature or footer
- * isn't picked up, and keeps the sentence as the snippet to check.
+ * It reads the whole email and keeps every date that has a keyword in its own clause (or,
+ * failing that, its sentence), or sits on a labelled line ("Abstract submission: 15 Jan"),
+ * so a date in a signature or footer isn't picked up. Several dates in one email each
+ * become a find, titled by what they are (user, 2026-12-08: calls for papers list many).
  */
 
 const IST_OFFSET_MINUTES = 330;
-const MAX_PER_EMAIL = 3;
+const MAX_PER_EMAIL = 8;
 const MAX_DAYS_AHEAD = 365;
 
 type Rule = { re: RegExp; label: string; type: "task" | "event"; strong: boolean };
 
 /** Order matters: the first rule that matches a sentence decides its type and label. */
 const RULES: Rule[] = [
-  { re: /\b(last date|deadline|due (?:date|on|by)?|is due|submit(?:ted)? (?:by|before)|submission (?:deadline|closes|due)?)\b/i, label: "Deadline", type: "task", strong: true },
+  { re: /\b(last date|deadline|due (?:date|on|by)?|is due|submit(?:ted)? (?:by|before)|submissions? (?:deadline|closes|due)?|abstracts?|full papers?|paper submission|camera[- ]ready|early[- ]bird)\b/i, label: "Deadline", type: "task", strong: true },
   { re: /\b(register(?:ed)? (?:by|before)|registrations? (?:close|closes|ends?|deadline|open till|open until)|apply (?:by|before)|applications? (?:close|closes|due))\b/i, label: "Registration", type: "task", strong: true },
   { re: /\b(fill (?:the|this|out)? ?(?:form|survey)|fee(?:s)? (?:payment|due)|pay (?:by|before))\b/i, label: "Form / payment", type: "task", strong: true },
   { re: /\b(mid[- ]?sem(?:ester)?|compre(?:hensive)?|end[- ]?sem|quiz|exam(?:ination)?|test|viva|evaluation)\b/i, label: "Exam", type: "event", strong: true },
   { re: /\b(interview|online assessment|coding round|\bOA\b|assessment)\b/i, label: "Interview / test", type: "event", strong: true },
   { re: /\b(hackathon|contest|competition|ideathon)\b/i, label: "Competition", type: "event", strong: false },
-  { re: /\b(workshop|webinar|seminar|talk|session|orientation|meeting|meet|lecture|class|tutorial|lab|presentation|fest|event)\b/i, label: "Event", type: "event", strong: false },
+  { re: /\b(call for (?:papers|abstracts|proposals)|workshop|webinar|seminar|conference|symposium|summit|talk|session|orientation|meeting|meet|lecture|class|tutorial|lab|presentation|fest|event)\b/i, label: "Event", type: "event", strong: false },
+  { re: /\b(notification of acceptance|acceptance notification|results? (?:will be )?(?:announced|declared|out)|announcement of results)\b/i, label: "Results", type: "event", strong: false },
 ];
+
+/** Text before a date on a labelled line: "Abstract submission: ", "Camera ready – ". */
+const LABELLED = /^\s*[\p{L}\p{N}][^:.!?]{1,50}?\s*[:–—]\s*$/u;
+/** Clause breaks inside a line or sentence: the date's own clause decides what it is. */
+const CLAUSE_BREAK = /[|;•]/;
 
 /** Weak deadline words: only count when a date sits right after them ("by Friday"). */
 const WEAK_DEADLINE = /\b(by|before|until|till|closes|ends)\s*$/i;
@@ -137,7 +145,49 @@ function candidateFrom(
  * unrelated pieces. The snippet keeps the original wording.
  */
 export function forDateParsing(text: string): string {
-  return text.replace(/\*+/g, "").replace(/[()[\]]/g, " ").replace(/\s+/g, " ").trim();
+  return (
+    text
+      .replace(/\*+/g, "")
+      .replace(/[()[\]]/g, " ")
+      // "Feb 5–7": chrono reads only a plain hyphen as a range.
+      .replace(/(\d)\s*[–—]\s*(\d)/g, "$1-$2")
+      // "Dec 20" with no year: chrono reads 20 as the year (2020). Day first is unambiguous.
+      .replace(
+        /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?![\d:]|\s*-\s*\d|\s*(?:st|nd|rd|th)\b|\s*,?\s*\d{4})/gi,
+        "$2 $1",
+      )
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+}
+
+/** The clause a date sits in: between the nearest breaks (|, ;, •) around it. */
+function clauseOf(text: string, match: Match): { text: string; before: string } {
+  let start = 0;
+  for (let i = match.index - 1; i >= 0; i--) {
+    if (CLAUSE_BREAK.test(text[i]!)) {
+      start = i + 1;
+      break;
+    }
+  }
+  const after = text.slice(match.index + match.text.length);
+  const stop = after.search(CLAUSE_BREAK);
+  const end = stop < 0 ? text.length : match.index + match.text.length + stop;
+  return { text: text.slice(start, end), before: text.slice(start, match.index) };
+}
+
+/** What the words before a date say it is: "Submission deadline: " → "Submission deadline". */
+export function contextLabel(before: string): string | null {
+  let s = before.replace(/\s+/g, " ");
+  for (let i = 0; i < 4; i++) {
+    s = s
+      .replace(/[\s:,–—\-|]+$/, "")
+      .replace(/\b(on|by|before|is|are|will be|be|held|from|at|till|until|scheduled for|dated?|starts?|ends?)$/i, "");
+  }
+  const words = s.trim().split(" ").filter(Boolean).slice(-5);
+  const label = words.join(" ").replace(/^[,:;–—-]+\s*/, "");
+  if (label.length < 3) return null;
+  return (label[0]!.toUpperCase() + label.slice(1)).slice(0, 50);
 }
 
 /** Text allowed between a date and the time that belongs to it: "28 Nov, 10 AM", "Fri – at 5pm". */
@@ -177,20 +227,27 @@ function joinDateAndTime(text: string, matches: chrono.ParsedResult[], instant: 
 }
 
 export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlugs: readonly string[] }): ExtractedCandidate[] {
-  const found: (ExtractedCandidate & { label: string })[] = [];
+  const found: (ExtractedCandidate & { label: string; context: string | null })[] = [];
   for (const segment of segments(email)) {
     const text = forDateParsing(segment.text);
-    const rule = RULES.find((r) => r.re.test(text));
+    const sentenceRule = RULES.find((r) => r.re.test(text));
     const matches = joinDateAndTime(text, chrono.en.GB.parse(text, { instant: email.date, timezone: IST_OFFSET_MINUTES }), email.date);
     for (const match of matches) {
-      let r = rule;
+      const clause = clauseOf(text, match);
+      // The date's own clause first ("Seminar Feb 5-7 | Submission deadline: Dec 20" is two things).
+      let r = RULES.find((x) => x.re.test(clause.text)) ?? sentenceRule;
       // "…by 5 Dec" with no stronger keyword still reads as a deadline.
       if (!r && WEAK_DEADLINE.test(text.slice(0, match.index))) {
         r = { re: WEAK_DEADLINE, label: "Deadline", type: "task", strong: false };
       }
+      // A labelled line ("Notification: 10 Jan") is a date worth knowing even without a keyword.
+      const context = contextLabel(clause.before);
+      if (!r && context && LABELLED.test(clause.before)) {
+        r = { re: LABELLED, label: context, type: "task", strong: false };
+      }
       if (!r) continue;
       const c = candidateFrom(match, r, segment, email, opts);
-      if (c) found.push({ ...c, label: r.label });
+      if (c) found.push({ ...c, label: r.label, context });
     }
   }
 
@@ -202,9 +259,17 @@ export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlug
     if (!prev || c.confidence > prev.confidence) byKey.set(key, c);
   }
   const kept = [...byKey.values()].sort((a, b) => b.confidence - a.confidence).slice(0, MAX_PER_EMAIL);
-  // Several from one email: tell them apart by what kind of date each is.
-  const labels = new Set(kept.map((c) => c.label));
-  return kept.map(({ label, ...c }) => (kept.length > 1 && labels.size > 1 ? { ...c, title: `${c.title} — ${label}` } : c));
+  if (kept.length < 2) return kept.map(({ label: _l, context: _c, ...c }) => c);
+  // Several from one email: tell them apart by what kind of date each is, or by the words
+  // before it when two are the same kind ("Abstract submission", "Full paper").
+  const kinds = new Map<string, number>();
+  for (const c of kept) kinds.set(c.label, (kinds.get(c.label) ?? 0) + 1);
+  return kept
+    .sort((a, b) => (a.dueAt ?? a.startAt)!.getTime() - (b.dueAt ?? b.startAt)!.getTime())
+    .map(({ label, context, ...c }) => {
+      const name = kinds.get(label)! > 1 && context ? context : label;
+      return { ...c, title: `${c.title} — ${name}` };
+    });
 }
 
 export const heuristicExtractor: Extractor = {

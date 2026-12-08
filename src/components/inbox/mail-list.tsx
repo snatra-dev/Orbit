@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarClock, CalendarPlus, Check, ExternalLink, ImageIcon, Loader2, Mail, MailOpen, Paperclip, RefreshCw } from "lucide-react";
+import { CalendarClock, CalendarPlus, Check, ExternalLink, ImageIcon, Loader2, Mail, MailOpen, Paperclip, Plus, RefreshCw, X } from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -61,9 +61,18 @@ function CantShow({ m }: { m: MailRow }) {
   );
 }
 
+type DraftCard = { key: number; form: ItemFieldsValue };
+
+/** One card's note under its fields: where a dated / undated item goes. */
+function whereItGoes(form: ItemFieldsValue) {
+  if (form.date !== "") return "Adds it to Orbit and your Google Calendar, with reminders.";
+  return form.type === "event" ? "An event needs a date." : "Without a date it's a task in Orbit only (nothing goes to Google Calendar).";
+}
+
 /**
- * "Add to Orbit": the add form, filled in from the email (the date found in it, if any).
- * Nothing is saved until Save; a dated item also goes to Google Calendar.
+ * "Add to Orbit": one card per date found in the email (user, 2026-12-08: a call for papers
+ * has several), each with its own fields. Cards can be removed or added; "Add all" saves every
+ * card at once. Nothing is saved until then; dated items also go to Google Calendar.
  */
 function AddForm({
   m,
@@ -74,40 +83,74 @@ function AddForm({
   onCancel,
 }: {
   m: MailRow;
-  initial: ItemFieldsValue;
+  initial: ItemFieldsValue[];
   fromSuggestion: boolean;
   areas: AreaOption[];
   onDone: () => void;
   onCancel: () => void;
 }) {
-  const [form, setForm] = useState(initial);
+  const [cards, setCards] = useState<DraftCard[]>(() => initial.map((form, key) => ({ key, form })));
+  const [nextKey, setNextKey] = useState(initial.length);
   const [saving, startSaving] = useTransition();
   const sheet = useItemSheet();
   const save = () =>
     startSaving(async () => {
-      const res = await addFromEmailAction(m.messageId, { ...form, areaId: form.areaId || null });
+      const res = await addFromEmailAction(
+        m.messageId,
+        cards.map((c) => ({ ...c.form, areaId: c.form.areaId || null })),
+      );
       if (!res.ok) return void toast.error(res.error);
-      toast.success(`Added “${res.data.title}”`, { action: { label: "Open", onClick: () => sheet.openById(res.data.id) } });
+      const [first] = res.data;
+      toast.success(res.data.length === 1 ? `Added “${first!.title}”` : `Added ${res.data.length} items from this email`, {
+        action: { label: "Open", onClick: () => sheet.openById(first!.id) },
+      });
       onDone();
     });
-  const dated = form.date !== "";
+  const update = (key: number, form: ItemFieldsValue) => setCards((prev) => prev.map((c) => (c.key === key ? { ...c, form } : c)));
+  const remove = (key: number) => setCards((prev) => prev.filter((c) => c.key !== key));
+  const addBlank = () => {
+    const last = cards.at(-1)?.form;
+    setCards((prev) => [
+      ...prev,
+      { key: nextKey, form: { title: m.subject.slice(0, 300), type: "task", date: "", time: "", endTime: "", areaId: last?.areaId ?? "", priority: 2 } },
+    ]);
+    setNextKey((k) => k + 1);
+  };
+  const many = cards.length > 1;
   return (
     <div role="group" aria-label="Add to Orbit" className="space-y-3 border-t bg-muted/30 px-4 py-3">
       <p className="text-xs text-muted-foreground">
-        {fromSuggestion ? "Filled in from the date Orbit found in this email. " : ""}
-        Change anything, then Save.
+        {fromSuggestion
+          ? many
+            ? `Orbit found ${cards.length} dates in this email, one card each. `
+            : "Filled in from the date Orbit found in this email. "
+          : ""}
+        Change anything{many ? " on any card, remove the ones you don't want" : ""}, then {many ? "Add all" : "Save"}.
       </p>
-      <ItemFields form={form} onChange={setForm} areas={areas} dateOptional />
-      <p className="text-xs text-muted-foreground">
-        {dated
-          ? "Saving adds it to Orbit and your Google Calendar, with reminders."
-          : form.type === "event"
-            ? "An event needs a date."
-            : "Without a date it's a task in Orbit only (nothing goes to Google Calendar)."}
-      </p>
+      <ol className="space-y-3">
+        {cards.map((c, i) => (
+          <li key={c.key} aria-label={`Date ${i + 1}`} className="rounded-xl border bg-card p-3">
+            {many ? (
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {i + 1} of {cards.length}
+                </span>
+                <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => remove(c.key)} disabled={saving}>
+                  <X aria-hidden /> Remove
+                </Button>
+              </div>
+            ) : null}
+            <ItemFields form={c.form} onChange={(form) => update(c.key, form)} areas={areas} dateOptional />
+            <p className="mt-2 text-xs text-muted-foreground">{whereItGoes(c.form)}</p>
+          </li>
+        ))}
+      </ol>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={save} disabled={saving}>
-          {saving ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />} Save
+        <Button size="sm" onClick={save} disabled={saving || cards.length === 0}>
+          {saving ? <Loader2 className="animate-spin" aria-hidden /> : <Check aria-hidden />} {many ? `Add all (${cards.length})` : "Save"}
+        </Button>
+        <Button size="sm" variant="outline" onClick={addBlank} disabled={saving}>
+          <Plus aria-hidden /> Another date
         </Button>
         <Button size="sm" variant="ghost" onClick={onCancel} disabled={saving}>
           Cancel
@@ -124,15 +167,17 @@ function MailItem({ m, areas, onUnread }: { m: MailRow; areas: AreaOption[]; onU
   const [loading, startLoading] = useTransition();
   const [busy, startBusy] = useTransition();
   const panelId = `mail-${m.messageId}`;
-  const [draft, setDraft] = useState<{ form: ItemFieldsValue; fromSuggestion: boolean } | null>(null);
+  const [draft, setDraft] = useState<{ forms: ItemFieldsValue[]; fromSuggestion: boolean } | null>(null);
   const [added, setAdded] = useState(false);
   const [drafting, startDrafting] = useTransition();
   const startAdd = () =>
     startDrafting(async () => {
       const res = await emailDraftAction(m.messageId);
       if (!res.ok) return void toast.error(res.error);
-      const { fromSuggestion, areaId, ...form } = res.data;
-      setDraft({ form: { ...form, areaId: areaId ?? "" }, fromSuggestion });
+      setDraft({
+        forms: res.data.map(({ fromSuggestion: _f, areaId, ...form }) => ({ ...form, areaId: areaId ?? "" })),
+        fromSuggestion: res.data.some((d) => d.fromSuggestion),
+      });
     });
 
   const toggle = () => {
@@ -231,7 +276,7 @@ function MailItem({ m, areas, onUnread }: { m: MailRow; areas: AreaOption[]; onU
               {draft ? (
                 <AddForm
                   m={m}
-                  initial={draft.form}
+                  initial={draft.forms}
                   fromSuggestion={draft.fromSuggestion}
                   areas={areas}
                   onDone={() => {

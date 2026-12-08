@@ -32,6 +32,16 @@ export function ItemFields({
   className?: string;
 }) {
   const set = (patch: Partial<ItemFieldsValue>) => onChange({ ...form, ...patch });
+  const priority = (
+    <label className="space-y-1">
+      <span className="text-xs text-muted-foreground">Priority</span>
+      <select className={fieldClass} value={form.priority} onChange={(e) => set({ priority: Number(e.target.value) })}>
+        <option value={1}>P1 · High</option>
+        <option value={2}>P2 · Normal</option>
+        <option value={3}>P3 · Low</option>
+      </select>
+    </label>
+  );
   return (
     <div className={cn("grid gap-3 sm:grid-cols-2", className)}>
       <label className="space-y-1 sm:col-span-2">
@@ -73,16 +83,11 @@ export function ItemFields({
             <input type="time" className={fieldClass} value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} />
           </label>
         ) : (
-          <label className="space-y-1">
-            <span className="text-xs text-muted-foreground">Priority</span>
-            <select className={fieldClass} value={form.priority} onChange={(e) => set({ priority: Number(e.target.value) })}>
-              <option value={1}>P1 · High</option>
-              <option value={2}>P2 · Normal</option>
-              <option value={3}>P3 · Low</option>
-            </select>
-          </label>
+          priority
         )}
       </div>
+      {/* Events have an end time in that row, so their priority gets its own. */}
+      {form.type === "event" ? <div className="grid grid-cols-2 gap-2 sm:col-start-2">{priority}</div> : null}
     </div>
   );
 }
