@@ -126,12 +126,40 @@ describe("heuristic extractor", () => {
     const found = extractHeuristic(email(subject, text, { date: sent }), { now: sent, areaSlugs: AREAS });
     expect(found.map((c) => [c.type, at(c.dueAt ?? c.startAt)!.slice(0, 10), c.title.split(" — ")[1]])).toEqual([
       ["task", "2026-12-20", "Submission deadline"],
-      ["event", "2027-01-05", "Results"],
+      ["event", "2027-01-05", "Notification of acceptance"],
       ["task", "2027-01-15", "Full paper submission"],
       ["task", "2027-01-25", "Camera ready"],
       ["event", "2027-02-05", "Event"],
     ]);
     expect(at(found[4]!.endAt)).toBe("2027-02-07 00:00");
+  });
+
+  // The same email's "Important dates" table (2026-12-09): rows have no keyword and no colon.
+  it("reads a table of dates, whether a row is one line or one line per cell", () => {
+    const sent = new Date("2026-12-08T08:58:25Z");
+    const rows = [
+      ["Manuscript submission deadline", "December 20, 2026"],
+      ["Author notification", "December 30, 2026"],
+      ["Author registration", "January 22, 2027"],
+      ["Final manuscript", "January 30, 2027"],
+      ["Seminar", "February 5–7, 2027"],
+    ];
+    const layouts = [
+      `Dear all,\nImportant dates\nMilestone Date\n${rows.map((r) => r.join(" ")).join("\n")}\nRegards`,
+      `Dear all,\nImportant dates\nMilestone\nDate\n${rows.flat().join("\n")}\nRegards`,
+    ];
+    for (const text of layouts) {
+      const found = extractHeuristic(email("ISDD 2027: Important dates", text, { date: sent }), { now: sent, areaSlugs: AREAS });
+      expect(found.map((c) => [c.type, at(c.dueAt ?? c.startAt)!.slice(0, 10), c.title.split(" — ")[1]])).toEqual([
+        ["task", "2026-12-20", "Manuscript submission deadline"],
+        ["task", "2026-12-30", "Author notification"],
+        ["task", "2027-01-22", "Author registration"],
+        ["task", "2027-01-30", "Final manuscript"],
+        ["event", "2027-02-05", "Seminar"],
+      ]);
+    }
+    // Ordinary sentences without a keyword still don't count.
+    expect(run(email("Newsletter", "Thanks for reading\nPublished on 2 Dec 2026"))).toEqual([]);
   });
 
   it("reads 'Dec 20' as a day, not the year 2020, and 'Feb 5–7' as a range", () => {

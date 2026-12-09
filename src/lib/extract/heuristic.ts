@@ -31,6 +31,18 @@ const RULES: Rule[] = [
 
 /** Text before a date on a labelled line: "Abstract submission: ", "Camera ready – ". */
 const LABELLED = /^\s*[\p{L}\p{N}][^:.!?]{1,50}?\s*[:–—]\s*$/u;
+/** A table cell or list label: a few words, not a sentence ("Author notification"). */
+function isShortLabel(text: string): boolean {
+  const t = text.trim().replace(/\s*[:–—-]\s*$/, "").trim();
+  return (
+    t.length >= 3 &&
+    t.length <= 60 &&
+    /^\p{L}/u.test(t) &&
+    !/[.!?,]/.test(t) && // a sentence or a sign-off ("Regards, the team, 8 Dec")
+    !/\b(on|at|by|in|from|since|dated?|of|for|was|were|is|are|till|until|before|after)$/i.test(t) && // "Published on 2 Dec"
+    t.split(/\s+/).length <= 7
+  );
+}
 /** Clause breaks inside a line or sentence: the date's own clause decides what it is. */
 const CLAUSE_BREAK = /[|;•]/;
 
@@ -227,8 +239,9 @@ function joinDateAndTime(text: string, matches: chrono.ParsedResult[], instant: 
 }
 
 export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlugs: readonly string[] }): ExtractedCandidate[] {
-  const found: (ExtractedCandidate & { label: string; context: string | null })[] = [];
-  for (const segment of segments(email)) {
+  const found: (ExtractedCandidate & { label: string; context: string | null; named: boolean })[] = [];
+  const all = segments(email);
+  for (const [i, segment] of all.entries()) {
     const text = forDateParsing(segment.text);
     const sentenceRule = RULES.find((r) => r.re.test(text));
     const matches = joinDateAndTime(text, chrono.en.GB.parse(text, { instant: email.date, timezone: IST_OFFSET_MINUTES }), email.date);
@@ -240,14 +253,29 @@ export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlug
       if (!r && WEAK_DEADLINE.test(text.slice(0, match.index))) {
         r = { re: WEAK_DEADLINE, label: "Deadline", type: "task", strong: false };
       }
-      // A labelled line ("Notification: 10 Jan") is a date worth knowing even without a keyword.
-      const context = contextLabel(clause.before);
-      if (!r && context && LABELLED.test(clause.before)) {
-        r = { re: LABELLED, label: context, type: "task", strong: false };
+      // A labelled line ("Notification: 10 Jan") or a table row ("Author notification
+      // December 30, 2026", user 2026-12-09) is a date worth knowing even without a keyword.
+      let context = contextLabel(clause.before);
+      let source = segment;
+      // A row ends with its date; "Published on 2 Dec" is a sentence (chrono keeps the "on").
+      const endsRow =
+        clause.text.slice(clause.before.length + match.text.length).trim().length <= 3 &&
+        !/^(on|at|by|in|from|since|till|until|before|after)\b/i.test(match.text);
+      const labelledHere = Boolean(context) && (LABELLED.test(clause.before) || (endsRow && isShortLabel(clause.before)));
+      // A table read as one cell per line: the label is the line just before the date.
+      const prev = i > 1 ? forDateParsing(all[i - 1]!.text) : "";
+      const labelAbove =
+        !clause.before.trim() && endsRow && isShortLabel(prev) && chrono.en.GB.parse(prev, { instant: email.date, timezone: IST_OFFSET_MINUTES }).length === 0;
+      if (labelAbove) {
+        context = contextLabel(prev);
+        source = { text: `${all[i - 1]!.text} — ${segment.text}`, inSubject: false };
+        r = RULES.find((x) => x.re.test(prev)) ?? r;
       }
+      const named = Boolean(context) && (labelledHere || labelAbove);
+      if (!r && named) r = { re: LABELLED, label: context!, type: "task", strong: false };
       if (!r) continue;
-      const c = candidateFrom(match, r, segment, email, opts);
-      if (c) found.push({ ...c, label: r.label, context });
+      const c = candidateFrom(match, r, source, email, opts);
+      if (c) found.push({ ...c, label: r.label, context, named });
     }
   }
 
@@ -259,15 +287,16 @@ export function extractHeuristic(email: ParsedEmail, opts: { now: Date; areaSlug
     if (!prev || c.confidence > prev.confidence) byKey.set(key, c);
   }
   const kept = [...byKey.values()].sort((a, b) => b.confidence - a.confidence).slice(0, MAX_PER_EMAIL);
-  if (kept.length < 2) return kept.map(({ label: _l, context: _c, ...c }) => c);
+  if (kept.length < 2) return kept.map(({ label: _l, context: _c, named: _n, ...c }) => c);
   // Several from one email: tell them apart by what kind of date each is, or by the words
   // before it when two are the same kind ("Abstract submission", "Full paper").
   const kinds = new Map<string, number>();
   for (const c of kept) kinds.set(c.label, (kinds.get(c.label) ?? 0) + 1);
   return kept
     .sort((a, b) => (a.dueAt ?? a.startAt)!.getTime() - (b.dueAt ?? b.startAt)!.getTime())
-    .map(({ label, context, ...c }) => {
-      const name = kinds.get(label)! > 1 && context ? context : label;
+    .map(({ label, context, named, ...c }) => {
+      // A table row or labelled line names itself; otherwise the kind, unless two share it.
+      const name = context && (named || kinds.get(label)! > 1) ? context : label;
       return { ...c, title: `${c.title} — ${name}` };
     });
 }
