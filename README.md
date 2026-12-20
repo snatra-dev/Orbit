@@ -119,7 +119,7 @@ The tests cover the reminder rule (its worked examples are the test cases), the 
 parser, date extraction from emails, duplicate detection, calendar sync both ways, Gmail scans,
 the scheduler and Claude's tools.
 
-## Run it yourself
+## Running it locally
 
 ```bash
 npm install
