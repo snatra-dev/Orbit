@@ -1,115 +1,134 @@
 # Orbit
 
-A personal task, deadline and event tracker for one person: a fast web app you can install on
-your phone and laptop, with Google Calendar sync, once-a-day reminders, a Review inbox of
-dates found in your Gmail, and a connector so Claude can manage it for you.
+**A personal deadline tracker that reads my college email, syncs with Google Calendar, reminds me
+at the right pace, and can be driven by Claude.**
 
-Private by design: only the Google accounts you list can sign in, and everything runs on free
-tiers (the optional AI date-finder is the only paid part).
+I'm a student at BITS Pilani. Deadlines reach me from everywhere: course emails, club mailers,
+hackathon sites and my own calendar. Orbit pulls them into one place. It finds dates in my
+Gmail, asks me before adding anything, puts every item on my Google Calendar, and reminds me
+once a day by notification or Telegram, more often as a deadline gets close. It's an installable
+web app (PWA) for phone and laptop, built for one user (me) and running entirely on free tiers.
 
-## What it does
+<!-- Demo video: drop docs/orbit-demo.webm onto this line in GitHub's editor. -->
 
-- **Today, List, Board, Calendar.**
-  - Quick add in plain English: `DBMS assignment due fri 11:59pm #academics p1`, `Physics lab every thu 2-4pm`.
-  - Areas, priorities, checklists, links and repeating items.
-  - Command palette: Ctrl/⌘+K.
-  - Phone gestures: swipe right to complete, left to snooze.
-- **Reminders that scale with the deadline.**
-  - At most once a day, at the time you choose.
-  - Spaced out while a deadline is far away, then daily for the final stretch and daily while overdue.
-  - Delivered as notifications on your phone and laptop, by Telegram, or by email.
-  - Notifications have **Mark done** and **Snooze** buttons.
-- **Google Calendar.** Every dated item gets an event in an "Orbit" calendar and follows every change. Optionally, edits made in Google Calendar come back. Your other events show greyed out in the Calendar view.
-- **Gmail Review inbox.**
-  - Orbit reads new mail (read-only) and finds deadlines and events, showing the exact sentence each date came from.
-  - You approve, edit, merge or dismiss each one; nothing is added until you approve it.
-  - A digest email lists new finds. An optional AI finder (Claude Haiku) handles unusual wording.
-- **Claude connector (MCP).** Claude can list, add, change and complete items and work through your Review inbox, through the same rules as the app, so calendar events and reminders happen automatically.
+![Today view](docs/screenshots/today.png)
 
-## Running it locally
+<p align="center">
+  <img src="docs/screenshots/phone-today.png" alt="Today on a phone" width="250">
+  &nbsp;
+  <img src="docs/screenshots/phone-calendar.png" alt="Calendar on a phone" width="250">
+</p>
 
-Needs Node.js 20+ (built on Node 26) and npm.
+## Features
 
-```bash
-npm install
-```
+- **Quick add in plain English.** `DBMS assignment due fri 11:59pm #academics p1` or
+  `Physics lab every thu 2-4pm` becomes a dated, tagged, prioritised item, repeating ones included.
+- **Four views.** Today (countdowns and what's overdue), List, a drag-and-drop Board by time
+  horizon or status, and a month/week Calendar. Plus a Ctrl/⌘+K command palette, keyboard
+  shortcuts, and swipe gestures on phones.
+- **Dates from Gmail, with my approval.** Orbit scans new mail, finds deadlines and events (even
+  in "Important dates" tables), shows the sentence each date came from, and waits for me to
+  approve, edit, merge or dismiss. An email with several dates becomes one editable card per
+  date, added together with **Add all**.
+- **Google Calendar both ways.** Every dated item gets an event in an "Orbit" calendar and
+  follows every change. Events I create in Google show up as suggestions; once added, edits
+  to title, time or notes sync in both directions.
+- **Reminders that scale with the deadline.** At most one notification a day per item: spaced
+  out while a deadline is far away, daily in the final stretch and while overdue. They arrive as
+  phone/laptop notifications (with **Mark done** and **Snooze** buttons) or as Telegram messages.
+- **A Claude connector (MCP).** Claude can list, add, edit and complete items and work through
+  the review inbox, through the same rules as the app, so calendar events and reminders follow
+  automatically.
 
-```bash
-npm run dev
-```
+| Review inbox | Several dates from one email |
+|---|---|
+| ![Inbox with calendar and email suggestions](docs/screenshots/inbox.png) | ![One card per date, then Add all](docs/screenshots/inbox-group.png) |
 
-The first time, follow **[docs/SETUP.md](docs/SETUP.md)** to create the free accounts and
-fill in `.env.local`: Supabase (database), Google (sign-in), and optionally Calendar/Gmail,
-notifications, Telegram, Claude. Then open <http://localhost:3000>.
+| Board | Calendar |
+|---|---|
+| ![Board grouped by time horizon](docs/screenshots/board.png) | ![Month calendar](docs/screenshots/calendar.png) |
 
-To look around without any accounts, `npx tsx e2e/server.ts` starts the app on
-<http://localhost:3100> with a throwaway in-memory database and a test user. See
-[CLAUDE.md](CLAUDE.md) → Commands for the session cookie.
+![Editing a task: reminders preview and checklist](docs/screenshots/item.png)
 
-## Going live
+*Screenshots use made-up demo data.*
 
-Click-by-click in **[docs/SETUP.md](docs/SETUP.md) → Phase 8 — going live**. In short:
-1. Push the code to a **private** GitHub repo.
-2. Import it in Vercel (free Hobby plan) and add the environment variables.
-3. Add the production address to the Google redirect URIs.
-4. Run the database migrations.
-5. Turn on the Supabase scheduler, then connect your phone, Telegram and Claude.
+## Engineering highlights
 
-### Android: make notifications arrive on time
+- **One path for every change.** The app, Claude, Gmail approvals and the scheduler all write
+  through one service layer (`src/server/services/`). That's what guarantees that an item added
+  from any of them gets its calendar event and reminders, and it keeps every adapter thin.
+- **Exactly-once reminders on unreliable schedulers.** Vercel's free cron runs once a day at
+  best, so Supabase `pg_cron` calls a tick endpoint every 15 minutes, with Vercel cron as a
+  backup. A per-day run row plus a unique (item, day, channel) log, claimed *before* sending,
+  means no reminder is ever sent twice, and a missed day catches up with today's state rather
+  than a backlog.
+- **Reading dates out of real emails.** `chrono-node` reads "Dec 20" as the year 2020 and
+  ignores en-dash ranges like "Feb 5–7", and emails mention past dates all the time. The
+  extractor normalises the text first, then keeps a date only when its own clause has a keyword,
+  or it sits on a labelled line or in a table row (the label beside it or on the line above).
+  It's tested against real email layouts. An optional Claude Haiku extractor handles unusual
+  wording, behind a daily cap and with the heuristic as a fallback.
+- **"Orbit never sends email," enforced in code.** Gmail's mark-as-read permission technically
+  allows sending too, so every Gmail call goes through a guard that permits only reads and one
+  specific "remove UNREAD label" write. A test lists the calls it refuses.
 
-Android may delay notifications from Chrome to save battery. Open **Settings → Apps →
-Chrome → Battery** and choose **Unrestricted**. Installing Orbit as an app (Chrome menu →
-**Install app**) also helps. If notifications are still late, the Telegram channel is the most
-reliable backup. On iPhone, notifications only work after **Share → Add to Home Screen**.
-
-## Connecting Claude
-
-Settings → **Claude** shows the connector address. In Claude (web, desktop or phone):
-**Customize → Connectors → Add → Add custom connector**, paste the address, **Connect**, and
-**Allow** on Orbit's consent screen. Claude Code:
-
-```bash
-claude mcp add --transport http orbit https://<your-app>.vercel.app/api/mcp
-```
-
-Then `/mcp` → orbit → Authenticate. Details and troubleshooting: [docs/SETUP.md](docs/SETUP.md) → Phase 6.
-
-## How it's built
+## Tech stack
 
 | | |
 |---|---|
-| App | Next.js 16 (App Router, Server Components, server actions), TypeScript, Tailwind 4, shadcn/ui, motion |
-| Data | Supabase Postgres via Drizzle ORM (server-side only; row-level security on, with no policies, as defence in depth) |
-| Sign-in | Better Auth with Google + an email allowlist (checked at sign-up, in the proxy, and on every request) |
-| Google | Calendar + Gmail REST APIs through a separate "Personal mode" Google project ([docs/GOOGLE_SETUP.md](docs/GOOGLE_SETUP.md)) |
-| Reminders | A pure, tested schedule function; a scheduler endpoint called every 15 min by Supabase `pg_cron` (Vercel cron as backup); exactly-once delivery |
-| Claude | MCP server at `/api/mcp`; Orbit is its own OAuth server (Client ID Metadata Documents, PKCE, consent screen) |
+| App | Next.js 16 (App Router, Server Components, server actions), React 19, TypeScript (strict), Tailwind CSS 4, shadcn/ui, motion |
+| Data | Supabase Postgres via Drizzle ORM and migrations; row-level security on as defence in depth |
+| Auth | Better Auth: Google sign-in with an email allowlist, database sessions you can revoke |
+| Google | Calendar and Gmail REST APIs called with plain `fetch`, refresh tokens encrypted with AES-256-GCM |
+| Notifications | Web Push (VAPID) with a hand-written service worker, and a Telegram bot |
+| AI | Model Context Protocol server at `/api/mcp`; optional Claude Haiku extractor with structured output |
+| Validation | Zod schemas shared by forms, server actions, routes and MCP tools |
+| Hosting | Vercel (Mumbai region) and Supabase, both on free plans |
 
-Every change, from the app, Claude, a Gmail approval or the scheduler, goes through one
-service layer (`src/server/services/`), which is what keeps calendar events and reminders in
-step. Details: [CLAUDE.md](CLAUDE.md) (architecture and decisions), [docs/API.md](docs/API.md)
-(routes, actions, tools), [docs/SCHEMA.md](docs/SCHEMA.md), [docs/REMINDERS.md](docs/REMINDERS.md),
-[PROGRESS.md](PROGRESS.md) (what's built, phase by phase).
+```
+Browser / PWA ──► Server Components + Server Actions ─┐
+Claude (MCP)  ──► /api/mcp (OAuth or personal token) ─┼─► src/server/services/* ──► Drizzle ──► Postgres
+Schedulers    ──► /api/cron/tick (shared secret) ─────┘        │
+                                                               ├─► Google Calendar sync
+                                                               ├─► reminder schedule (pure function)
+                                                               └─► push / Telegram
+```
 
 ## Security
 
-- Only addresses in `ALLOWED_EMAILS` can sign in; removing one locks that account out at once, including from Claude.
-- Every page, server action and API route checks the session and the allowlist. The schedulers, Telegram and Claude authenticate with secrets or OAuth tokens, compared in constant time.
-- Google refresh tokens are encrypted (AES-256-GCM). Personal API tokens are stored only as hashes. No secret reaches the browser.
-- Security headers (no framing, nosniff, HSTS, strict referrer), and rate limits on every endpoint reachable without a session.
-- Disconnect Claude, Calendar or Gmail from Settings at any time. Google access can also be revoked at <https://myaccount.google.com/connections>.
+- Only allowlisted Google accounts can sign in, and the allowlist is checked at sign-up, in the
+  proxy and again on every page, action and API call.
+- No secret reaches the browser. Google refresh tokens are encrypted; personal API tokens are
+  stored only as hashes; secrets are compared in constant time.
+- Security headers (no framing, nosniff, HSTS, strict referrer) and rate limits on every endpoint
+  reachable without a session.
+- Calendar, Gmail and Claude can each be disconnected from Settings at any time.
 
 ## Tests
 
 ```bash
-npm test
+npm test         # Vitest: ~270 unit and service tests on an in-memory Postgres (PGlite)
+npm run e2e      # Playwright: end-to-end tests, including the full Claude OAuth flow
+npm run lint && npm run typecheck
 ```
+
+The tests cover the reminder rule (its worked examples are the test cases), the quick-add
+parser, date extraction from emails, duplicate detection, calendar sync both ways, Gmail scans,
+the scheduler and Claude's tools.
+
+## Run it yourself
 
 ```bash
-npm run e2e
+npm install
+npx tsx e2e/server.ts   # try it with no accounts: in-memory database + test user on :3100
+npm run dev             # the real thing, after filling in .env.local
 ```
 
-Unit and service tests (Vitest, on an in-memory Postgres) cover the reminder rule, quick-add
-parser, date extraction, duplicate detection, calendar sync, Gmail scans, the scheduler and
-Claude's tools. Playwright tests drive the app end to end, including the full Claude OAuth
-flow. Also `npm run lint`, `npm run typecheck` and `npm run build`.
+To run your own copy you need free Supabase and Google Cloud accounts; **[docs/SETUP.md](docs/SETUP.md)**
+walks through every step, including deploying to Vercel, phone notifications, Telegram and the
+Claude connector. More detail: [CLAUDE.md](CLAUDE.md) (architecture and decisions),
+[docs/API.md](docs/API.md), [docs/SCHEMA.md](docs/SCHEMA.md),
+[docs/REMINDERS.md](docs/REMINDERS.md) and [PROGRESS.md](PROGRESS.md) (built phase by phase,
+November–December 2026).
+
+Built with [Claude Code](https://claude.com/claude-code) as a pair programmer.

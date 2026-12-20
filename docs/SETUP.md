@@ -178,7 +178,11 @@ Phones need the deployed https address (Phase 8): Chrome only allows notificatio
 sites, and `localhost` counts only on the laptop itself.
 
 **Android tip:** if reminders arrive late, open phone **Settings → Apps → Chrome → Battery**
-and choose **Unrestricted**. Installing Orbit (Settings → Install) also helps.
+and choose **Unrestricted**. Installing Orbit (Settings → Install) also helps. If they're still
+late, the Telegram channel is the most reliable backup.
+
+**iPhone:** notifications only work after **Share → Add to Home Screen** and opening Orbit from
+the home screen.
 
 ### 4. The scheduler (after deploying, Phase 8)
 
