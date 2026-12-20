@@ -12,7 +12,7 @@ web app (PWA) for phone and laptop, built for one user (me) and running entirely
 It runs in production at orbit-snatra.vercel.app. Sign-in is limited to my own accounts because
 it reads my email, so the video below is the way to see it in action.
 
-[orbit-demo.webm](https://github.com/user-attachments/assets/8f282191-8cc5-4fe8-bdae-e18c5ddf846c)
+https://github.com/user-attachments/assets/997cb392-742c-4fb1-a9ea-6ae2a7e3d676
 
 ![Today view](docs/screenshots/today.png)
 
