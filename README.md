@@ -9,7 +9,7 @@ Gmail, asks me before adding anything, puts every item on my Google Calendar, an
 once a day by notification or Telegram, more often as a deadline gets close. It's an installable
 web app (PWA) for phone and laptop, built for one user (me) and running entirely on free tiers.
 
-<!-- Demo video: drop docs/orbit-demo.webm onto this line in GitHub's editor. -->
+[orbit-demo.webm](https://github.com/user-attachments/assets/8f282191-8cc5-4fe8-bdae-e18c5ddf846c)
 
 ![Today view](docs/screenshots/today.png)
 
